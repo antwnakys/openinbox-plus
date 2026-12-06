@@ -10,7 +10,7 @@
 ![Cloudflare Workers](https://img.shields.io/badge/runs_on-Cloudflare_Workers-f38020?style=for-the-badge&logo=cloudflare&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-134_passing-22c55e?style=for-the-badge)
 
-[What's new](#what-we-changed) · [Phone layout](#the-phone-layout) · [iPhone app](#the-iphone-app) · [Deploy](#how-changes-go-live) · [Develop](#work-on-the-code) · [Backups](#backups-and-uptime)
+[What's new](#what-we-changed) · [Phone layout](#the-phone-layout) · [iPhone app](#the-iphone-app) · [Deploy](#how-changes-go-live) · [Develop](#work-on-the-code) · [Backups](#backups)
 
 <br>
 
@@ -230,7 +230,10 @@ npm run typecheck && npm run lint && npx vitest run
 > [!TIP]
 > To see the phone layout, open the app in a browser at phone size, or use an iPhone in the browser's device mode. Add `AntonisMail/1.1` to the user agent to test the app-only features.
 
-## Backups and uptime
+## Backups
+
+> [!NOTE]
+> The backup and restore-test workflows read the Cloudflare account ID from the `CLOUDFLARE_ACCOUNT_ID` repository secret. Add it (with the token secret in BACKUP.md) before turning them on.
 
 | What | When | Where to look |
 | --- | --- | --- |
@@ -257,7 +260,7 @@ src/web/           the web app (React)
 src/shared/        code that both sides use
 test/              unit and integration tests, plus the local test servers
 scripts/           the backup script and helper scripts
-.github/           the backup, restore test, uptime check, PR checks and Dependabot
+.github/           the backup, restore test, PR checks and Dependabot
 FORFUTURE/         a ready plan to run a second copy for a future company
 assets/antonis/    the screenshots in this README
 ```
