@@ -1,0 +1,33 @@
+# Weekly restore test, an hour after the weekly backup: the newest backup is imported into a fresh
+# throwaway database on the runner and checked (users, inboxes, messages, search). Only counts are
+# printed. A failed scheduled run makes GitHub email the owner. See BACKUP.md.
+name: Weekly restore test
+
+on:
+  schedule:
+    - cron: '17 4 * * 0' # Sundays 04:17 UTC, an hour after the backup
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-test
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Restore the newest backup into a throwaway database and check it
+        run: node scripts/restore-test.mjs
