@@ -42,7 +42,9 @@ describe('the same email in several inboxes is stored once', () => {
     expect(await rawRows()).toContain(copies[1].raw_key);
     const res = await admin.request('GET', `/api/messages/${copies[1].id}/raw`);
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain('The new price list is attached.');
+    expect(res.headers.get('Content-Type')).toBe('message/rfc822');
+    // Read the bytes, not .text(): the runtime warns when .text() reads a message/rfc822 body.
+    expect(new TextDecoder().decode(await res.arrayBuffer())).toContain('The new price list is attached.');
 
     // Delete the last copy: now the original goes too.
     await admin.post('/api/threads/actions', { threadIds: [copies[1].thread_id], action: 'trash' });
