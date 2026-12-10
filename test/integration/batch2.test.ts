@@ -73,6 +73,12 @@ describe('linked conversations, personal labels and custom fields', () => {
     expect((await bob.get(`/api/threads/${t}`)).thread.labels).toEqual([team]);
     expect((await bob.get(`/api/search?mailbox=all&q=${encodeURIComponent('label:"My follow-ups"')}`)).threads).toHaveLength(0);
     expect((await admin.get(`/api/search?mailbox=all&q=${encodeURIComponent('label:"My follow-ups"')}`)).threads.map((x: { id: number }) => x.id)).toEqual([t]);
+    // -label: leaves labeled mail out, and someone else's personal label doesn't hide it for Bob.
+    const ids = (r: { threads: { id: number }[] }) => r.threads.map((x) => x.id);
+    expect(ids(await admin.get(`/api/search?mailbox=all&q=${encodeURIComponent('pricing')}`))).toContain(t);
+    expect(ids(await admin.get(`/api/search?mailbox=all&q=${encodeURIComponent('pricing -label:Sales')}`))).not.toContain(t);
+    expect(ids(await admin.get(`/api/search?mailbox=all&q=${encodeURIComponent('pricing -label:"My follow-ups"')}`))).not.toContain(t);
+    expect(ids(await bob.get(`/api/search?mailbox=all&q=${encodeURIComponent('pricing -label:"My follow-ups"')}`))).toContain(t);
     // ...and he can't list by it, use it, rename it or delete it.
     expect(await bob.status('GET', `/api/threads?mailbox=all&view=label&label=${mine}`)).toBe(404);
     expect(await bob.status('POST', '/api/threads/actions', { threadIds: [t], action: 'unlabel', labelId: mine })).toBe(404);

@@ -50,6 +50,13 @@ describe('team features: read state per person, history, presence and reports', 
     expect(await inboxUnread(bob)).toBe(1);
     expect((await bob.get(`/api/threads/${t.id}`)).messages[0].isRead).toBe(false);
     expect((await admin.get(`/api/threads/${t.id}`)).messages[0].isRead).toBe(true);
+    // Search follows the same per-person state, with or without words.
+    const found = async (who: typeof admin, q: string) => (await who.get(`/api/search?mailbox=all&q=${encodeURIComponent(q)}`)).threads.map((x: { id: number }) => x.id);
+    expect(await found(bob, 'is:unread')).toContain(t.id);
+    expect(await found(bob, 'order is:unread')).toContain(t.id);
+    expect(await found(bob, 'is:read')).not.toContain(t.id);
+    expect(await found(admin, 'is:unread')).not.toContain(t.id);
+    expect(await found(admin, 'order is:read')).toContain(t.id);
 
     // Bob reads, then marks unread again: admin stays read.
     await bob.post('/api/threads/actions', { threadIds: [t.id], action: 'read' });

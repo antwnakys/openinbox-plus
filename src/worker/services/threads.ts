@@ -715,14 +715,28 @@ export async function searchThreads(db: D1Database, mailboxIds: number[], query:
     params.push(p.in, userId ?? 0);
   }
   if (p.isStarred) filters.push('t.starred = 1');
-  if (p.isUnread === true) filters.push('t.unread_count > 0');
-  if (p.isUnread === false) filters.push('t.unread_count = 0');
+  if (p.isUnread !== null) {
+    // On shared inboxes unread is per person (as in the lists), elsewhere it's the thread's own count.
+    const shared = userId ? [...(await sharedMailboxes(db, mailboxIds))] : [];
+    const unread = shared.length
+      ? `(CASE WHEN t.mailbox_id IN (${placeholders(shared.length)}) THEN EXISTS (SELECT 1 FROM messages um WHERE um.thread_id = t.id AND um.direction = 'in'
+           AND NOT EXISTS (SELECT 1 FROM message_reads ur WHERE ur.message_id = um.id AND ur.user_id = ?)) ELSE t.unread_count > 0 END)`
+      : 't.unread_count > 0';
+    filters.push(p.isUnread ? unread : `NOT ${unread}`);
+    if (shared.length) params.push(...shared, userId!);
+  }
   if (p.hasAttachment) filters.push('t.has_attachments = 1');
   if (p.label.length) {
     filters.push(
       `t.id IN (SELECT tl.thread_id FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE l.name IN (${placeholders(p.label.length)}) COLLATE NOCASE AND (l.user_id IS NULL OR l.user_id = ?))`,
     );
     params.push(...p.label, userId ?? 0);
+  }
+  if (p.notLabel.length) {
+    filters.push(
+      `t.id NOT IN (SELECT tl.thread_id FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE l.name IN (${placeholders(p.notLabel.length)}) COLLATE NOCASE AND (l.user_id IS NULL OR l.user_id = ?))`,
+    );
+    params.push(...p.notLabel, userId ?? 0);
   }
   for (const f of p.fields) {
     filters.push('t.id IN (SELECT tf.thread_id FROM thread_fields tf JOIN custom_fields cf ON cf.id = tf.field_id WHERE cf.name = ? COLLATE NOCASE AND tf.value = ? COLLATE NOCASE)');

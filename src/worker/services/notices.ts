@@ -54,11 +54,13 @@ export async function checkWaiting(env: Env, settings: AppSettings, now = Date.n
     if (!waiting.length) continue;
     const members = (await all<{ user_id: number }>(env.DB, 'SELECT user_id FROM mailbox_members WHERE mailbox_id = ?', box.id)).map((r) => r.user_id);
     for (const t of waiting) {
-      const to = t.assigned_to && members.includes(t.assigned_to) ? [t.assigned_to] : members;
+      // Someone who left the inbox no longer counts as assigned: everyone gets it then.
+      const assigned = !!t.assigned_to && members.includes(t.assigned_to);
+      const to = assigned ? [t.assigned_to!] : members;
       const hours = Math.floor((now - t.last_at) / 3_600_000);
       const subject = `Waiting ${hours} h for a reply: ${t.subject || '(no subject)'}`;
       const text = `${t.last_from} wrote to ${box.address} ${hours} hours ago and nobody has answered yet.\n\nOpen it: ${link(settings, t.id)}`;
-      const html = `<p><b>${esc(t.last_from)}</b> wrote to <b>${esc(box.address)}</b> ${hours} hours ago and nobody has answered yet.</p><p><a href="${esc(link(settings, t.id))}">Open “${esc(t.subject || '(no subject)')}”</a></p><p style="color:#666;font-size:12px">You get this because ${t.assigned_to ? 'it is assigned to you' : `you're in ${esc(box.address)}`}. An admin can change the alert time in Admin → Inboxes.</p>`;
+      const html = `<p><b>${esc(t.last_from)}</b> wrote to <b>${esc(box.address)}</b> ${hours} hours ago and nobody has answered yet.</p><p><a href="${esc(link(settings, t.id))}">Open “${esc(t.subject || '(no subject)')}”</a></p><p style="color:#666;font-size:12px">You get this because ${assigned ? 'it is assigned to you' : `you're in ${esc(box.address)}`}. An admin can change the alert time in Admin → Inboxes.</p>`;
       await sendNotice(env, settings, { from: { name: `${box.display_name || box.address} (alert)`, address: box.address }, userIds: to, subject, text, html });
       await env.DB.prepare('INSERT OR IGNORE INTO wait_alerts (thread_id, message_id, sent_at) VALUES (?, ?, ?)').bind(t.id, t.last_id, now).run();
       alerts++;

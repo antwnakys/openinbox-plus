@@ -280,6 +280,14 @@ describe('search, filters, auto-reply, versions', () => {
     expect(ftsExpression(parseSearch('a" OR 1=1'))).not.toContain(' OR 1');
   });
 
+  it('leaves out mail with -from: -to: -subject: -label:, and never applies a minus filter backwards', () => {
+    const p = parseSearch('invoice -from:shop.com -to:"sales team" -subject:draft -label:Done');
+    expect(p).toMatchObject({ from: [], to: [], subject: [], label: [], notFrom: ['shop.com'], notTo: ['sales team'], notSubject: ['draft'], notLabel: ['Done'] });
+    expect(ftsExpression(p)).toBe('"invoice"* NOT from_text : "shop.com" NOT to_text : "sales team" NOT subject : "draft"');
+    // Filters that can't be negated are dropped, not flipped into their positive form.
+    expect(parseSearch('invoice -in:trash -is:starred -has:attachment')).toMatchObject({ in: null, isStarred: false, hasAttachment: false, terms: ['invoice'] });
+  });
+
   it('combines matching filters', () => {
     const actions = applyFilters(
       [
