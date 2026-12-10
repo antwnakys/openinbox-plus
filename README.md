@@ -154,6 +154,9 @@ These matter on shared inboxes, where several people read the same mail.
 
 - **Push notifications.** I built them for the iPhone app, then decided I don't want them, so I removed the code.
 
+> [!TIP]
+> [CLAUDE.md](CLAUDE.md) lists which files each feature lives in.
+
 ## The phone layout
 
 <p align="center">
@@ -229,7 +232,7 @@ You can run either one at any time with **Run workflow**. For the backup, the re
 
 ## Update from the original project
 
-This repo is a copy, not a fork, so a normal `git merge` won't work. Instead, I apply the original project's changes as a patch. Then I keep my own features where the two clash, and run every check. The last update brought in the original project up to commit `9488ea3`.
+This repo is a copy, not a fork, so a normal `git merge` won't work. Instead, I apply the original project's changes as a patch. Then I keep my own features where the two clash, and run every check. [CLAUDE.md](CLAUDE.md) has the exact steps. The last update brought in the original project up to commit `9488ea3`.
 
 > [!WARNING]
 > Never rename a database migration that has already run. The server tracks migrations by file name, so a renamed file would run again.

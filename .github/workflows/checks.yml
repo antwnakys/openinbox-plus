@@ -1,4 +1,4 @@
-# Runs the same checks as before a merge (typecheck, lint, all tests) on every pull request,
+# Runs the same checks as before a merge (typecheck, lint, all tests, plus the end-to-end test) on every pull request,
 # including Dependabot's. No secrets are used.
 name: Checks
 
@@ -27,3 +27,18 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npx vitest run
+
+  # The end-to-end test: the real Worker and web app in Chromium, against the local mock server.
+  # Nothing leaves the runner and no secrets are used.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --trace off
