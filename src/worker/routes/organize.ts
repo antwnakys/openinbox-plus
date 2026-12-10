@@ -75,6 +75,8 @@ organize.delete('/threads/:id/links/:other', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM thread_links WHERE thread_a = ? AND thread_b = ?').bind(lo, hi),
     bumpState(c.env.DB, a.mailboxId),
+    // Like linking: the other inbox refreshes too, so its link list doesn't go stale.
+    ...(b.mailboxId !== a.mailboxId ? [bumpState(c.env.DB, b.mailboxId)] : []),
     ...eventStatements(c.env.DB, [
       { threadId: a.threadId, userId: user.id, action: 'unlinked', details: String(b.threadId) },
       { threadId: b.threadId, userId: user.id, action: 'unlinked', details: String(a.threadId) },

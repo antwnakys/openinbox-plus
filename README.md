@@ -8,7 +8,7 @@
 
 [![Based on OpenInbox](https://img.shields.io/badge/based_on-OpenInbox-6366f1?style=for-the-badge)](https://github.com/sums001/OpenInbox)
 ![Cloudflare Workers](https://img.shields.io/badge/runs_on-Cloudflare_Workers-f38020?style=for-the-badge&logo=cloudflare&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-134_passing-22c55e?style=for-the-badge)
+![Tests](https://img.shields.io/badge/tests-135_passing-22c55e?style=for-the-badge)
 
 [What's new](#what-we-changed) · [Phone layout](#the-phone-layout) · [iPhone app](#the-iphone-app) · [Deploy](#how-changes-go-live) · [Develop](#work-on-the-code) · [Backups](#backups)
 

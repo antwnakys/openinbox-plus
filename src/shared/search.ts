@@ -3,6 +3,8 @@
 // has:attachment is:unread|read|starred in:inbox|sent|archive|spam|trash|drafts|anywhere
 // before:YYYY-MM-DD after:YYYY-MM-DD id:OI-XXXXX-XXXXX (or a mail ID on its own)
 // field:Name=Value (a custom field; quote it if it has spaces: field:"Status=Waiting on client")
+// -from: -to: -subject: -label: leave matching mail out. Other filters can't be negated, so a
+// minus in front of them drops the filter instead of applying it backwards.
 import { parseMailId } from './mailid';
 
 export interface ParsedQuery {
@@ -13,6 +15,10 @@ export interface ParsedQuery {
   to: string[];
   subject: string[];
   label: string[];
+  notFrom: string[];
+  notTo: string[];
+  notSubject: string[];
+  notLabel: string[];
   hasAttachment: boolean;
   isUnread: boolean | null;
   isStarred: boolean;
@@ -48,6 +54,10 @@ export function parseSearch(q: string): ParsedQuery {
     to: [],
     subject: [],
     label: [],
+    notFrom: [],
+    notTo: [],
+    notSubject: [],
+    notLabel: [],
     hasAttachment: false,
     isUnread: null,
     isStarred: false,
@@ -65,6 +75,13 @@ export function parseSearch(q: string): ParsedQuery {
     if (key && KEYS.has(key)) {
       const value = tok.slice(colon + 1).replace(/^"(.*)"$/, '$1').trim();
       if (!value) continue;
+      if (neg) {
+        if (key === 'from') r.notFrom.push(value);
+        else if (key === 'to') r.notTo.push(value);
+        else if (key === 'subject') r.notSubject.push(value);
+        else if (key === 'label') r.notLabel.push(value);
+        continue;
+      }
       if (key === 'from') r.from.push(value);
       else if (key === 'to') r.to.push(value);
       else if (key === 'subject') r.subject.push(value);
@@ -121,5 +138,8 @@ export function ftsExpression(p: ParsedQuery): string {
   for (const v of p.subject) parts.push(`subject : ${q(v)}`);
   let expr = parts.join(' AND ');
   for (const ex of p.exclude) expr = expr ? `${expr} NOT ${q(ex)}` : '';
+  for (const v of p.notFrom) expr = expr ? `${expr} NOT from_text : ${q(v)}` : '';
+  for (const v of p.notTo) expr = expr ? `${expr} NOT to_text : ${q(v)}` : '';
+  for (const v of p.notSubject) expr = expr ? `${expr} NOT subject : ${q(v)}` : '';
   return expr;
 }
