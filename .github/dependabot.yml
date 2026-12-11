@@ -19,6 +19,11 @@ updates:
       # TypeScript 7 PR can't install. Remove this once typescript-eslint supports 7.
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
+      # Version 2 no longer reads wrangler.jsonc and builds to .cloudflare/output, which
+      # `wrangler deploy` (the Workers Builds deploy step) can't deploy. Staying on 1.x until
+      # deploys move to `cf deploy` or Wrangler reads the new output.
+      - dependency-name: '@cloudflare/vite-plugin'
+        update-types: ['version-update:semver-major']
     commit-message:
       prefix: deps
   - package-ecosystem: github-actions
