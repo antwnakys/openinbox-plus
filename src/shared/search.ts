@@ -4,7 +4,8 @@
 // before:YYYY-MM-DD after:YYYY-MM-DD id:OI-XXXXX-XXXXX (or a mail ID on its own)
 // field:Name=Value (a custom field; quote it if it has spaces: field:"Status=Waiting on client")
 // -from: -to: -subject: -label: leave matching mail out. Other filters can't be negated, so a
-// minus in front of them drops the filter instead of applying it backwards.
+// minus in front of them drops the filter instead of applying it backwards. A query with only
+// exclusions ("-newsletter", "-from:shop.com") shows everything except what they match.
 import { parseMailId } from './mailid';
 
 export interface ParsedQuery {
@@ -119,6 +120,23 @@ export function parseSearch(q: string): ParsedQuery {
 
 export function hasTextQuery(p: ParsedQuery): boolean {
   return !!(p.terms.length || p.phrases.length || p.from.length || p.to.length || p.subject.length);
+}
+
+// What a query leaves out that the full-text index has to find: -word, -"phrase", -from:, -to:, -subject:.
+export function hasTextExclusion(p: ParsedQuery): boolean {
+  return !!(p.exclude.length || p.notFrom.length || p.notTo.length || p.notSubject.length);
+}
+
+// An FTS5 MATCH expression for mail that any exclusion hits, for queries with nothing positive to
+// match ("-newsletter", "-from:shop.example in:inbox"): the search keeps everything else.
+export function ftsExclusionExpression(p: ParsedQuery): string {
+  const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
+  return [
+    ...p.exclude.map((v) => q(v)),
+    ...p.notFrom.map((v) => `from_text : ${q(v)}`),
+    ...p.notTo.map((v) => `to_text : ${q(v)}`),
+    ...p.notSubject.map((v) => `subject : ${q(v)}`),
+  ].join(' OR ');
 }
 
 // Builds an FTS5 MATCH expression. Every user value is quoted, so FTS operators in the input

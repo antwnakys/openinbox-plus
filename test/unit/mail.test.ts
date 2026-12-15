@@ -5,6 +5,7 @@ import { parseAddressList, stripPlusTag } from '../../src/worker/mail/address';
 import { htmlToText, makeSnippet } from '../../src/worker/mail/html';
 import { sanitizeSignature } from '../../src/worker/mail/signature';
 import { textToSafeHtml } from '../../src/web/lib/linkify';
+import { undoGroups } from '../../src/web/lib/mail';
 import { buildMime, encodeQuotedPrintable } from '../../src/worker/mail/mime';
 import { buildReferences, normalizeSubject, parseIdList } from '../../src/worker/mail/threading';
 import { authSpamReason, parseAuthResults } from '../../src/worker/mail/auth-results';
@@ -343,5 +344,20 @@ describe('MIME builder', () => {
   it('wraps quoted-printable lines under 76 characters', () => {
     const qp = encodeQuotedPrintable('é'.repeat(100));
     expect(qp.split('\r\n').every((l) => l.length <= 76)).toBe(true);
+  });
+});
+
+describe('undo after archive or delete', () => {
+  it('puts each conversation back in the folder it came from, copies with their row', () => {
+    const rows = [
+      { id: 1, folder: 'inbox', copies: [{ id: 11 }] },
+      { id: 2, folder: 'archive' }, // archived, or in a custom folder: "inbox" would take it out
+      { id: 3, folder: 'spam' },
+    ];
+    expect(undoGroups([1, 11, 2, 3, 4], rows)).toEqual([
+      { action: 'inbox', ids: [1, 11, 4] },
+      { action: 'archive', ids: [2] },
+      { action: 'spam', ids: [3] },
+    ]);
   });
 });

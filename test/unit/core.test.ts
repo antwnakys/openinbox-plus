@@ -8,7 +8,7 @@ import { loginNetwork } from '../../src/worker/auth/rate-limit';
 import { decrypt, encrypt } from '../../src/worker/lib/crypto';
 import { hashPassword, verifyPassword } from '../../src/worker/lib/password';
 import { dotStuff, SmtpAdapter } from '../../src/worker/providers/smtp';
-import { ftsExpression, parseSearch } from '../../src/shared/search';
+import { ftsExclusionExpression, ftsExpression, hasTextExclusion, hasTextQuery, parseSearch } from '../../src/shared/search';
 import { applyFilters } from '../../src/worker/services/filters';
 import { shouldAutoReply } from '../../src/worker/services/autoreply';
 import { isNewer } from '../../src/worker/services/updates';
@@ -286,6 +286,14 @@ describe('search, filters, auto-reply, versions', () => {
     expect(ftsExpression(p)).toBe('"invoice"* NOT from_text : "shop.com" NOT to_text : "sales team" NOT subject : "draft"');
     // Filters that can't be negated are dropped, not flipped into their positive form.
     expect(parseSearch('invoice -in:trash -is:starred -has:attachment')).toMatchObject({ in: null, isStarred: false, hasAttachment: false, terms: ['invoice'] });
+  });
+
+  it('builds the expression for searches with only exclusions', () => {
+    const p = parseSearch('-newsletter -"weekly digest" -from:shop.com -subject:sale in:inbox');
+    expect(hasTextQuery(p)).toBe(false);
+    expect(hasTextExclusion(p)).toBe(true);
+    expect(ftsExclusionExpression(p)).toBe('"newsletter" OR "weekly digest" OR from_text : "shop.com" OR subject : "sale"');
+    expect(hasTextExclusion(parseSearch('-label:Done is:unread'))).toBe(false);
   });
 
   it('combines matching filters', () => {

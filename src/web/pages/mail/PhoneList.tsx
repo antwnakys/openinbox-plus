@@ -54,11 +54,11 @@ import type { Mailbox, ThreadDetail, ThreadSummary } from '../../lib/types';
 import { WalkieTalkie } from '../../components/WalkieTalkie';
 import { Avatar, Skeleton } from '../../components/ui/misc';
 import { Button } from '../../components/ui/button';
-import { useToast } from '../../components/ui/overlay';
+import { ConfirmDialog, useToast } from '../../components/ui/overlay';
 import { folderTree, inboxColor, labelChip, labelDot } from './labels';
 import { PhoneSheet, SheetItem } from './PhoneSheet';
 import { EMPTY, EMPTY_DEFAULT } from './ThreadList';
-import { useThreadActions, useThreads, useUnreadDuplicates, type Action } from './data';
+import { useThreadActions, useThreads, useUndoMove, useUnreadDuplicates, type Action } from './data';
 import { PickTimeDialog } from './PickTimeDialog';
 
 const RECENT_KEY = 'oi.recentSearches';
@@ -260,6 +260,7 @@ export function PhoneList({
 }) {
   const q = useThreads(mailbox, view, query);
   const act = useThreadActions();
+  const undoMove = useUndoMove();
   const toast = useToast();
   const qc = useQueryClient();
   const { data: session } = useSession();
@@ -319,9 +320,11 @@ export function PhoneList({
   const unread = mailbox === 'all' ? Math.max(0, mailboxes.reduce((n, m) => n + inboxUnread(m), 0) - duplicates) : box ? inboxUnread(box) : 0;
   const subtitle = view === 'search' ? `“${query}”` : [box?.address ?? (view !== 'inbox' && mailboxes.length > 1 ? 'All inboxes' : ''), view === 'inbox' && unread ? `${unread} unread` : ''].filter(Boolean).join(' · ');
 
-  const undoable = (ids: number[], action: Action, label: string, undo: Action) => {
+  // Undo puts the conversations back in the folder they came from.
+  const undoable = (ids: number[], action: Action, label: string) => {
+    const undo = undoMove(ids);
     act(ids, action)
-      .then(() => toast.success(label, { label: 'Undo', onClick: () => act(ids, undo).catch(() => undefined) }))
+      .then(() => toast.success(label, { label: 'Undo', onClick: () => undo().catch(() => undefined) }))
       .catch((e) => toast.error(errorText(e)));
   };
   const [swipe, setSwipe] = useState(() => ({ ...SWIPE_DEFAULT, ...storageGet<Partial<typeof SWIPE_DEFAULT>>(SWIPE_KEY, {}) }));
@@ -330,6 +333,7 @@ export function PhoneList({
   const [savingSearch, setSavingSearch] = useState(false);
   const [undoSecs, setUndoSecs] = useState<UndoSeconds>(undoSeconds);
   const [pickBulk, setPickBulk] = useState<number[] | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [snoozeFor, setSnoozeFor] = useState<number | null>(null);
   const [pickSnooze, setPickSnooze] = useState<number | null>(null);
   const swipeAction = (kind: SwipeKind, t: ThreadSummary): SwipeAction | undefined => {
@@ -364,11 +368,11 @@ export function PhoneList({
 
   const archiveLike = (t: ThreadSummary): SwipeAction => {
     if (view === 'trash' || view === 'archive' || view === 'spam')
-      return { label: view === 'spam' ? 'Not spam' : 'Inbox', icon: <Inbox />, color: 'var(--primary)', run: () => undoable([t.id], view === 'spam' ? 'notspam' : 'inbox', 'Moved to Inbox', view === 'spam' ? 'spam' : view === 'trash' ? 'trash' : 'archive') };
-    return { label: 'Archive', icon: <Archive />, color: 'oklch(0.6 0.15 150)', run: () => undoable([t.id], 'archive', 'Archived', 'inbox') };
+      return { label: view === 'spam' ? 'Not spam' : 'Inbox', icon: <Inbox />, color: 'var(--primary)', run: () => undoable([t.id], view === 'spam' ? 'notspam' : 'inbox', 'Moved to Inbox') };
+    return { label: 'Archive', icon: <Archive />, color: 'oklch(0.6 0.15 150)', run: () => undoable([t.id], 'archive', 'Archived') };
   };
   const deleteLike = (t: ThreadSummary): SwipeAction | undefined =>
-    view === 'trash' ? undefined : { label: 'Delete', icon: <Trash2 />, color: 'oklch(0.6 0.2 25)', run: () => undoable([t.id], 'trash', 'Moved to Trash', 'inbox') };
+    view === 'trash' ? undefined : { label: 'Delete', icon: <Trash2 />, color: 'oklch(0.6 0.2 25)', run: () => undoable([t.id], 'trash', 'Moved to Trash') };
 
   const toggle = (id: number) => {
     haptic('selection');
@@ -383,8 +387,9 @@ export function PhoneList({
     const ids = [...selected];
     setSelected(new Set());
     setMore(false);
+    const undo = undoMove(ids);
     act(ids, action, opts)
-      .then(() => label && toast.success(label, ['archive', 'trash', 'spam', 'snooze'].includes(action) ? { label: 'Undo', onClick: () => act(ids, action === 'snooze' ? 'unsnooze' : 'inbox') } : undefined))
+      .then(() => label && toast.success(label, ['archive', 'trash', 'spam', 'snooze'].includes(action) ? { label: 'Undo', onClick: () => (action === 'snooze' ? act(ids, 'unsnooze') : undo()).catch(() => undefined) } : undefined))
       .catch((e) => toast.error(errorText(e)));
   };
   const selectedThreads = list.filter((t) => selected.has(t.id));
@@ -422,7 +427,7 @@ export function PhoneList({
             <button type="button" className={iconBtn} onClick={() => bulk(view === 'archive' ? 'inbox' : 'archive', view === 'archive' ? 'Moved to Inbox' : 'Archived')} aria-label={view === 'archive' ? 'Move to Inbox' : 'Archive'}>
               {view === 'archive' ? <Inbox /> : <Archive />}
             </button>
-            <button type="button" className={iconBtn} onClick={() => bulk(view === 'trash' ? 'delete' : 'trash', view === 'trash' ? 'Deleted forever' : 'Moved to Trash')} aria-label="Delete">
+            <button type="button" className={iconBtn} onClick={() => (view === 'trash' ? setConfirmDelete(true) : bulk('trash', 'Moved to Trash'))} aria-label={view === 'trash' ? 'Delete forever' : 'Delete'}>
               <Trash2 />
             </button>
             <button type="button" className={iconBtn} onClick={() => bulk(anyUnread ? 'read' : 'unread')} aria-label={anyUnread ? 'Mark read' : 'Mark unread'}>
@@ -815,6 +820,21 @@ export function PhoneList({
         </SheetItem>
         <div className="h-2" />
       </PhoneSheet>
+      {/* Deleting from Trash can't be undone, so it asks first, like the conversation view. */}
+      <ConfirmDialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        icon={<Trash2 />}
+        danger
+        title={`Delete ${selected.size === 1 ? 'this conversation' : `${selected.size} conversations`} forever?`}
+        confirmLabel="Delete forever"
+        onConfirm={() => {
+          setConfirmDelete(false);
+          bulk('delete', 'Deleted forever');
+        }}
+      >
+        This can't be undone.
+      </ConfirmDialog>
       <PickTimeDialog
         open={pickSnooze !== null}
         onClose={() => setPickSnooze(null)}

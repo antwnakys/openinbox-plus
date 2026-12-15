@@ -153,12 +153,28 @@ export const composeSchema = z.object({
 
 export const sendSchema = z.object({ sendAt: z.number().int().nullable().optional() });
 
+// 'move' (into a folder, labelId) is local: OpenInbox Plus folders.
+const threadAction = z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'delete', 'snooze', 'unsnooze', 'label', 'unlabel', 'assign', 'move']);
+
 export const threadActionSchema = z.object({
   threadIds: z.array(id).min(1).max(500),
-  action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'spam', 'notspam', 'trash', 'delete', 'snooze', 'unsnooze', 'label', 'unlabel', 'assign', 'move']),
+  action: threadAction,
   labelId: id.optional(),
   until: z.number().int().optional(),
   userId: id.nullable().optional(),
+});
+
+// An action on every conversation in a view, one batch per request (see routes/mail.ts).
+export const viewActionSchema = z.object({
+  mailbox: z.union([z.literal('all'), id]),
+  view: z.enum(['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash', 'label', 'assigned']),
+  label: id.optional(),
+  cursor: z.string().max(64).nullable().optional(),
+  action: threadAction,
+  labelId: id.optional(),
+  until: z.number().int().optional(),
+  userId: id.nullable().optional(),
+  excludeIntercom: z.boolean().optional(), // the Inbox as the iPhone app shows it, without Intercom
 });
 
 export const labelSchema = z.object({ name: z.string().trim().min(1).max(60), color: z.enum(LABEL_COLORS).default('slate'), personal: z.boolean().optional(), kind: z.enum(['label', 'folder']).optional(), parentId: id.nullable().optional() });
