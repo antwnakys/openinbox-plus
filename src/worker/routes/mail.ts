@@ -10,6 +10,7 @@ import {
   noteSchema,
   threadActionSchema,
   updateMailboxSchema,
+  viewActionSchema,
 } from '../../shared/schemas';
 import { all, first, placeholders, run } from '../db/db';
 import { loadSettings } from '../db/settings';
@@ -19,8 +20,22 @@ import { badRequest, forbidden, HttpError, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { parseJson } from '../lib/json';
 import { FOLDERS, type Folder } from '../../shared/constants';
-import { applyThreadAction, copiesOf, getThread, unreadDuplicates, listThreads, messageBody, searchThreads, unreadCounts } from '../services/threads';
+import {
+  applyThreadAction,
+  copiesOf,
+  countView,
+  getThread,
+  listThreads,
+  messageBody,
+  searchThreads,
+  unreadCounts,
+  unreadDuplicates,
+  viewThreadIds,
+  type ListParams,
+  type ThreadAction,
+} from '../services/threads';
 import { getMailbox, mailboxSettings, updateMailbox, bumpState } from '../services/mailboxes';
+import { forwardDestinations } from '../services/forwarding';
 import { attachmentBytes } from '../services/send';
 import { contentDisposition, isInlineSafe } from '../mail/decode';
 import { storeFor } from '../storage';
@@ -113,6 +128,17 @@ mail.get('/threads', async (c) => {
   return c.json(await listThreads(c.env.DB, { mailboxIds, view, labelId, userId: currentUser(c).id, cursor: c.req.query('cursor'), excludeIntercom }));
 });
 
+// How many conversations a whole view holds, for "Select all 1,240 conversations".
+mail.get('/threads/count', async (c) => {
+  const mailboxIds = await mailboxScope(c, c.req.query('mailbox'));
+  const view = (c.req.query('view') ?? 'inbox') as ListParams['view'];
+  if (![...FOLDERS, 'label', 'assigned'].includes(view)) throw badRequest('Unknown view.');
+  const labelId = c.req.query('label') ? Number(c.req.query('label')) : undefined;
+  if (view === 'label' && labelId) await visibleLabel(c, labelId);
+  const excludeIntercom = c.req.query('intercom') === '0';
+  return c.json(await countView(c.env.DB, { mailboxIds, view, labelId, userId: currentUser(c).id, excludeIntercom }));
+});
+
 mail.get('/threads/:id', async (c) => {
   const user = currentUser(c);
   const t = await assertThread(c.env.DB, user, intParam(c, 'id'));
@@ -133,67 +159,72 @@ mail.get('/sender-logos/:domain', async (c) => {
   });
 });
 
-mail.post('/threads/actions', async (c) => {
-  const user = currentUser(c);
-  const input = await body(c, threadActionSchema);
-  const rows = await all<{ id: number; mailbox_id: number }>(
-    c.env.DB,
-    `SELECT t.id, t.mailbox_id FROM threads t JOIN mailbox_members mm ON mm.mailbox_id = t.mailbox_id AND mm.user_id = ? WHERE t.id IN (${placeholders(input.threadIds.length)})`,
-    user.id,
-    ...input.threadIds,
-  );
+// D1 allows 100 bound parameters per query, so thread ids go to the database in chunks.
+const ACTION_CHUNK = 90;
+
+type ActionInput = { action: ThreadAction | 'move'; labelId?: number; until?: number; userId?: number | null };
+
+// Checks that apply to the whole request, before any conversation changes.
+async function checkThreadAction(c: Context<AppBindings>, input: ActionInput): Promise<{ folder: { mailbox_id: number; kind: string; name: string; user_id: number | null } | null }> {
   if ((input.action === 'label' || input.action === 'unlabel' || input.action === 'move') && input.labelId) await visibleLabel(c, input.labelId);
+  if (input.action !== 'move') return { folder: null };
+  if (!input.labelId) throw badRequest('Missing folder.');
+  const folder = await first<{ mailbox_id: number; kind: string; name: string; user_id: number | null }>(c.env.DB, 'SELECT mailbox_id, kind, name, user_id FROM labels WHERE id = ?', input.labelId);
+  if (!folder || folder.kind !== 'folder') throw badRequest('That is not a folder.');
+  return { folder };
+}
+
+// One action on up to ACTION_CHUNK conversations the person can open. Returns how many changed.
+async function runThreadAction(c: Context<AppBindings>, threads: { id: number; mailboxId: number }[], input: ActionInput, folder: { mailbox_id: number; name: string; user_id: number | null } | null): Promise<number> {
+  if (!threads.length) return 0;
+  const user = currentUser(c);
+  const settings = await loadSettings(c.env.DB);
   if (input.action === 'move') {
+    if (!folder) return 0;
     // Into a custom folder: out of the Inbox (archived) and out of any other folder this person sees.
-    if (!input.labelId) throw badRequest('Missing folder.');
-    const folder = await first<{ mailbox_id: number; kind: string; name: string; user_id: number | null }>(c.env.DB, 'SELECT mailbox_id, kind, name, user_id FROM labels WHERE id = ?', input.labelId);
-    if (!folder || folder.kind !== 'folder') throw badRequest('That is not a folder.');
-    const inBox = rows.filter((r) => r.mailbox_id === folder.mailbox_id);
-    if (inBox.length) {
-      await applyThreadAction(c.env, await loadSettings(c.env.DB), inBox.map((r) => ({ id: r.id, mailboxId: r.mailbox_id })), 'archive', {});
-      const ids = inBox.map((r) => r.id);
-      await c.env.DB.batch([
-        c.env.DB
-          .prepare(`DELETE FROM thread_labels WHERE thread_id IN (${placeholders(ids.length)}) AND label_id IN (SELECT id FROM labels WHERE kind = 'folder' AND (user_id IS NULL OR user_id = ?))`)
-          .bind(...ids, user.id),
-        ...ids.map((t) => c.env.DB.prepare('INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?, ?)').bind(t, input.labelId)),
-        bumpState(c.env.DB, folder.mailbox_id),
-        ...(folder.user_id ? [] : eventStatements(c.env.DB, ids.map((t) => ({ threadId: t, userId: user.id, action: 'move', details: folder.name })))),
-      ]);
-    }
-    return c.json({ ok: true, count: inBox.length });
+    const inBox = threads.filter((t) => t.mailboxId === folder.mailbox_id);
+    if (!inBox.length) return 0;
+    await applyThreadAction(c.env, settings, inBox, 'archive', {});
+    const ids = inBox.map((t) => t.id);
+    await c.env.DB.batch([
+      c.env.DB
+        .prepare(`DELETE FROM thread_labels WHERE thread_id IN (${placeholders(ids.length)}) AND label_id IN (SELECT id FROM labels WHERE kind = 'folder' AND (user_id IS NULL OR user_id = ?))`)
+        .bind(...ids, user.id),
+      ...ids.map((t) => c.env.DB.prepare('INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?, ?)').bind(t, input.labelId)),
+      bumpState(c.env.DB, folder.mailbox_id),
+      ...(folder.user_id ? [] : eventStatements(c.env.DB, ids.map((t) => ({ threadId: t, userId: user.id, action: 'move', details: folder.name })))),
+    ]);
+    return inBox.length;
   }
   if (input.action === 'assign' && input.userId) {
+    const boxes = [...new Set(threads.map((t) => t.mailboxId))];
     const member = await all<{ mailbox_id: number }>(
       c.env.DB,
-      `SELECT mailbox_id FROM mailbox_members WHERE user_id = ? AND mailbox_id IN (${placeholders(rows.length || 1)})`,
+      `SELECT mailbox_id FROM mailbox_members WHERE user_id = ? AND mailbox_id IN (${placeholders(boxes.length)})`,
       input.userId,
-      ...(rows.length ? rows.map((r) => r.mailbox_id) : [0]),
+      ...boxes,
     );
-    if (member.length !== new Set(rows.map((r) => r.mailbox_id)).size) throw badRequest('That person is not a member of this mailbox.');
+    if (member.length !== boxes.length) throw badRequest('That person is not a member of this mailbox.');
   }
   // Deleted conversations take their history with them, so log before, and only what still exists after.
   const label = input.labelId ? await first<{ name: string; user_id: number | null }>(c.env.DB, 'SELECT name, user_id FROM labels WHERE id = ?', input.labelId) : null;
   const assignee = input.action === 'assign' && input.userId ? await first<{ name: string }>(c.env.DB, 'SELECT name FROM users WHERE id = ?', input.userId) : null;
-  await applyThreadAction(c.env, await loadSettings(c.env.DB), rows.map((r) => ({ id: r.id, mailboxId: r.mailbox_id })), input.action, {
-    labelId: input.labelId,
-    until: input.until,
-    userId: input.userId,
-  });
+  await applyThreadAction(c.env, settings, threads, input.action, { labelId: input.labelId, until: input.until, userId: input.userId });
+  const ids = threads.map((t) => t.id);
   // Read state per person on shared inboxes, and the conversation's history.
-  const shared = await sharedMailboxes(c.env.DB, rows.map((r) => r.mailbox_id));
-  const sharedThreads = rows.filter((r) => shared.has(r.mailbox_id)).map((r) => r.id);
+  const shared = await sharedMailboxes(c.env.DB, threads.map((t) => t.mailboxId));
+  const sharedThreads = threads.filter((t) => shared.has(t.mailboxId)).map((t) => t.id);
   if ((input.action === 'read' || input.action === 'unread') && sharedThreads.length) await c.env.DB.batch(markFor(c.env.DB, sharedThreads, user.id, input.action === 'read'));
   // Back to the Inbox: out of the custom folders this person sees.
-  if (input.action === 'inbox' && rows.length)
+  if (input.action === 'inbox')
     await run(
       c.env.DB,
-      `DELETE FROM thread_labels WHERE thread_id IN (${placeholders(rows.length)}) AND label_id IN (SELECT id FROM labels WHERE kind = 'folder' AND (user_id IS NULL OR user_id = ?))`,
-      ...rows.map((r) => r.id),
+      `DELETE FROM thread_labels WHERE thread_id IN (${placeholders(ids.length)}) AND label_id IN (SELECT id FROM labels WHERE kind = 'folder' AND (user_id IS NULL OR user_id = ?))`,
+      ...ids,
       user.id,
     );
-  if (input.action === 'read') await logOpened(c.env.DB, rows.map((r) => r.id), user.id);
-  else if (input.action !== 'delete' && !(label?.user_id)) {
+  if (input.action === 'read') await logOpened(c.env.DB, ids, user.id);
+  else if (input.action !== 'delete' && !label?.user_id) {
     const details =
       input.action === 'label' || input.action === 'unlabel'
         ? (label?.name ?? '')
@@ -202,9 +233,48 @@ mail.post('/threads/actions', async (c) => {
           : input.action === 'assign'
             ? (assignee?.name ?? '')
             : '';
-    await logEvents(c.env.DB, rows.map((r) => ({ threadId: r.id, userId: user.id, action: input.action === 'assign' && !input.userId ? 'unassign' : input.action, details })));
+    await logEvents(c.env.DB, ids.map((id) => ({ threadId: id, userId: user.id, action: input.action === 'assign' && !input.userId ? 'unassign' : input.action, details })));
   }
-  return c.json({ ok: true, count: rows.length });
+  return threads.length;
+}
+
+mail.post('/threads/actions', async (c) => {
+  const user = currentUser(c);
+  const input = await body(c, threadActionSchema);
+  const { folder } = await checkThreadAction(c, input);
+  let count = 0;
+  for (let i = 0; i < input.threadIds.length; i += ACTION_CHUNK) {
+    const ids = input.threadIds.slice(i, i + ACTION_CHUNK);
+    const rows = await all<{ id: number; mailbox_id: number }>(
+      c.env.DB,
+      `SELECT t.id, t.mailbox_id FROM threads t JOIN mailbox_members mm ON mm.mailbox_id = t.mailbox_id AND mm.user_id = ? WHERE t.id IN (${placeholders(ids.length)})`,
+      user.id,
+      ...ids,
+    );
+    count += await runThreadAction(c, rows.map((r) => ({ id: r.id, mailboxId: r.mailbox_id })), input, folder);
+  }
+  return c.json({ ok: true, count });
+});
+
+// An action on every conversation in a view, one batch per request: the web app calls again with
+// the returned cursor until it is null. Walking the view by its sort order means threads the action
+// moves out of the view, and mail arriving meanwhile, never shift the remaining pages.
+mail.post('/threads/actions/view', async (c) => {
+  const input = await body(c, viewActionSchema);
+  const mailboxIds = await mailboxScope(c, String(input.mailbox));
+  if (input.view === 'label' && input.label) await visibleLabel(c, input.label);
+  const { folder } = await checkThreadAction(c, input);
+  const { threads, nextCursor } = await viewThreadIds(c.env.DB, {
+    mailboxIds,
+    view: input.view,
+    labelId: input.label,
+    userId: currentUser(c).id,
+    cursor: input.cursor,
+    limit: ACTION_CHUNK,
+    excludeIntercom: input.excludeIntercom,
+  });
+  const count = await runThreadAction(c, threads, input, folder);
+  return c.json({ count, nextCursor });
 });
 
 mail.post('/threads/:id/notes', async (c) => {
@@ -550,8 +620,9 @@ mail.get('/mailboxes/:id/settings', async (c) => {
   const mailboxId = intParam(c, 'id');
   await assertMailbox(c.env.DB, currentUser(c), mailboxId);
   const m = await getMailbox(c.env.DB, mailboxId);
-  const destinations = await all<{ address: string; verified_at: number | null }>(c.env.DB, 'SELECT address, verified_at FROM forward_destinations ORDER BY address');
-  return c.json({ ...mailboxSettings(m), displayName: m.display_name, destinations: destinations.map((d) => ({ address: d.address, verified: !!d.verified_at })) });
+  // The owner of a new address verifies it in their own mail, then comes back here.
+  const destinations = await forwardDestinations(c.env, await loadSettings(c.env.DB), 'pending');
+  return c.json({ ...mailboxSettings(m), displayName: m.display_name, destinations });
 });
 
 mail.patch('/mailboxes/:id/settings', async (c) => {
