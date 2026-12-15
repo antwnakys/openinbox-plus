@@ -9,7 +9,7 @@ import { badRequest, notFound } from '../lib/errors';
 import { storeFor } from '../storage';
 import type { Address } from '../mail/address';
 import { THREAD_FOLDERS, type Folder } from '../../shared/constants';
-import { ftsExpression, hasTextQuery, parseSearch } from '../../shared/search';
+import { ftsExclusionExpression, ftsExpression, hasTextExclusion, hasTextQuery, parseSearch } from '../../shared/search';
 import { bumpState } from './mailboxes';
 
 export interface ThreadRow {
@@ -805,7 +805,7 @@ export async function searchThreads(db: D1Database, mailboxIds: number[], query:
 
   if (!hasTextQuery(p)) {
     const dateFilters: string[] = [];
-    const dateParams: number[] = [];
+    const dateParams: (string | number)[] = [];
     if (p.before) {
       dateFilters.push('t.last_message_at < ?');
       dateParams.push(p.before);
@@ -813,6 +813,14 @@ export async function searchThreads(db: D1Database, mailboxIds: number[], query:
     if (p.after) {
       dateFilters.push('t.last_message_at >= ?');
       dateParams.push(p.after);
+    }
+    // Only exclusions ("-newsletter", "-from:shop.example"): everything except conversations where
+    // a message matches one of them.
+    if (hasTextExclusion(p)) {
+      dateFilters.push(
+        `t.id NOT IN (SELECT m.thread_id FROM messages_fts f JOIN messages m ON m.id = f.rowid WHERE messages_fts MATCH ? AND m.mailbox_id IN (${placeholders(mailboxIds.length)}))`,
+      );
+      dateParams.push(ftsExclusionExpression(p), ...mailboxIds);
     }
     const rows = await all<ThreadRow>(
       db,
