@@ -97,3 +97,24 @@ export function snoozePresets(now = new Date()): { label: string; at: number }[]
     { label: 'Next week', at: at(mon, 8).getTime() },
   ];
 }
+
+// Undo puts conversations back where they were, not always in the Inbox: moving a conversation
+// to the Inbox also takes it out of its custom folder. Returns one action per previous folder.
+// Copies of the same email in other inboxes go back with the row that showed them.
+export function undoGroups(
+  ids: number[],
+  rows: { id: number; folder: string; copies?: { id: number }[] }[],
+): { action: 'inbox' | 'archive' | 'spam' | 'trash'; ids: number[] }[] {
+  const back: Record<string, 'inbox' | 'archive' | 'spam' | 'trash'> = { inbox: 'inbox', archive: 'archive', spam: 'spam', trash: 'trash' };
+  const folderOf = new Map<number, string>();
+  for (const r of rows) {
+    if (!folderOf.has(r.id)) folderOf.set(r.id, r.folder);
+    for (const c of r.copies ?? []) if (!folderOf.has(c.id)) folderOf.set(c.id, r.folder);
+  }
+  const groups = new Map<'inbox' | 'archive' | 'spam' | 'trash', number[]>();
+  for (const id of ids) {
+    const action = back[folderOf.get(id) ?? 'inbox'] ?? 'inbox';
+    groups.set(action, [...(groups.get(action) ?? []), id]);
+  }
+  return [...groups].map(([action, g]) => ({ action, ids: g }));
+}

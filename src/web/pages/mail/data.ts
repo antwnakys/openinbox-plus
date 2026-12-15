@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { inboxUnread } from '../../lib/intercom';
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { get, post } from '../../lib/api';
-import { viewQuery } from '../../lib/mail';
+import { undoGroups, viewQuery } from '../../lib/mail';
 import type { Mailbox, ThreadDetail, ThreadSummary } from '../../lib/types';
 import { storageGet } from '../../lib/utils';
 
@@ -69,6 +69,27 @@ export function useThreadActions() {
       qc.invalidateQueries({ queryKey: ['mailboxes'] });
       for (const id of ids) qc.invalidateQueries({ queryKey: ['thread', id] });
     }
+  };
+}
+
+// Notes where conversations are now, before an action moves them; the returned function puts them
+// back there (Undo). Call it before the action: the action takes them out of the loaded lists.
+export function useUndoMove() {
+  const qc = useQueryClient();
+  const act = useThreadActions();
+  return (ids: number[]) => {
+    const rows: { id: number; folder: string; copies?: { id: number }[] }[] = [];
+    for (const [, data] of qc.getQueriesData<InfiniteData<Page>>({ queryKey: ['threads'] })) for (const p of data?.pages ?? []) rows.push(...p.threads.filter((t) => ids.includes(t.id)));
+    for (const id of ids) {
+      const d = qc.getQueryData<ThreadDetail>(['thread', id]);
+      if (d) rows.push({ ...d.thread, copies: d.copies });
+    }
+    // The same email in other inboxes goes back too: it leaves the lists with its row.
+    const all = [...new Set([...ids, ...rows.flatMap((r) => (r.copies ?? []).map((c) => c.id))])];
+    const groups = undoGroups(all, rows);
+    return async () => {
+      for (const g of groups) await act(g.ids, g.action);
+    };
   };
 }
 

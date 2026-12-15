@@ -122,4 +122,15 @@ describe('select all conversations in a view', () => {
     expect(await admin.get(`/api/threads/count?mailbox=${mailboxId}&view=inbox`)).toEqual({ count: 0, capped: false });
     expect(await admin.get(`/api/threads/count?mailbox=${mailboxId}&view=label&label=${folder.id}`)).toEqual({ count: 150, capped: false });
   });
+
+  // The web app's Undo after Delete sends the conversation back with the action for its old folder.
+  it('keeps a conversation in its custom folder when a delete is undone', async () => {
+    const [t] = await seed(mailboxId, 1);
+    const folder = await admin.post(`/api/mailboxes/${mailboxId}/labels`, { name: 'Clients', kind: 'folder' });
+    await admin.post('/api/threads/actions', { threadIds: [t], action: 'move', labelId: folder.id });
+    await admin.post('/api/threads/actions', { threadIds: [t], action: 'trash' });
+    await admin.post('/api/threads/actions', { threadIds: [t], action: 'archive' }); // Undo
+    const list = await admin.get(`/api/threads?mailbox=${mailboxId}&view=label&label=${folder.id}`);
+    expect(list.threads.map((x: { id: number }) => x.id)).toEqual([t]);
+  });
 });

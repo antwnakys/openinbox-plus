@@ -81,7 +81,7 @@ import { WalkieTalkie } from '../../components/WalkieTalkie';
 import { withSignature, type ComposeState, type SendRequest } from './compose';
 import { Composer } from './LazyComposer';
 import { PickTimeDialog } from './PickTimeDialog';
-import { useThread, useThreadActions, type Action } from './data';
+import { useThread, useThreadActions, useUndoMove, type Action } from './data';
 
 type ReplyKind = 'reply' | 'replyAll' | 'forward';
 
@@ -132,6 +132,7 @@ export function ThreadView({
 }) {
   const { data, isLoading, error } = useThread(threadId);
   const act = useThreadActions();
+  const undoMove = useUndoMove();
   const toast = useToast();
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
@@ -205,10 +206,12 @@ export function ThreadView({
   // The same email in your other inboxes: archive, read, delete… apply to every copy.
   const allIds = [t.id, ...(data.copies ?? []).map((c) => c.id)];
   const run = (action: Action, opts: Parameters<typeof act>[2] = {}, label?: string, leave = true) => {
+    // Undo puts the conversation back in the folder it came from.
+    const undo = undoMove(allIds);
     act(action === 'move' || action === 'label' || action === 'unlabel' || action === 'assign' ? [t.id] : allIds, action, opts)
       .then(() => {
         if (label)
-          toast.success(label, ['archive', 'trash', 'spam', 'snooze'].includes(action) ? { label: 'Undo', onClick: () => act(allIds, action === 'snooze' ? 'unsnooze' : 'inbox') } : undefined);
+          toast.success(label, ['archive', 'trash', 'spam', 'snooze'].includes(action) ? { label: 'Undo', onClick: () => (action === 'snooze' ? act(allIds, 'unsnooze') : undo()).catch(() => undefined) } : undefined);
       })
       .catch((e) => toast.error(errorText(e)));
     if (leave) onBack();
