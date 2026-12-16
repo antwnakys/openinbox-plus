@@ -253,7 +253,11 @@ export function Composer({
     extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true, HTMLAttributes: { rel: 'noopener noreferrer' } } }), SignatureBlock, Placeholder.configure({ placeholder: 'Write your message…' })],
     content: initial.html,
     autofocus: variant === 'inline' ? 'start' : false,
-    onUpdate: ({ editor: e }) => {
+    onUpdate: ({ editor: e, transaction }) => {
+      // Focusing the editor (autofocus on an inline reply) also reports an update, before the
+      // composer is even on screen. Only a changed text is an edit: counting the others saved a
+      // draft of every reply that was just opened.
+      if (!transaction.docChanged) return;
       dirty.current = true;
       // Read the HTML now: React runs updaters later, when this editor instance may already be
       // destroyed (StrictMode remounts it), and getHTML() on a destroyed editor throws.

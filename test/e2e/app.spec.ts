@@ -152,8 +152,16 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await expect(page.getByText('For Bob only')).toHaveCount(0);
   await page.getByText('Q4 planning agenda').click();
   await expect(page.getByText('Can we meet Thursday about the budget?')).toBeVisible();
+  const reactWarnings: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error' && m.text().includes('React state update')) reactWarnings.push(m.text());
+  });
   await page.getByRole('button', { name: 'Reply', exact: true }).last().click();
   await expect(page.locator('.ProseMirror table img[alt="Acme logo"]')).toBeVisible();
+  // Opening a reply is not an edit: no draft is saved until something is typed.
+  await page.waitForTimeout(2500);
+  expect((await (await page.request.get('/api/threads?mailbox=all&view=drafts')).json()).threads).toHaveLength(0);
+  expect(reactWarnings).toEqual([]);
   await page.locator('.ProseMirror p').first().click();
   await page.keyboard.type('Thursday works. See you then!');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
