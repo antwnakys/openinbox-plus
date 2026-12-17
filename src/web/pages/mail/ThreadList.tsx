@@ -95,6 +95,7 @@ export function ThreadList({
   const [recent, setRecent] = useState<string[]>(() => storageGet(RECENT_KEY, []));
   const [pickSnooze, setPickSnooze] = useState(false);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const list = useMemo(() => q.data?.pages.flatMap((p) => p.threads) ?? [], [q.data]);
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
   const labelsById = useMemo(() => new Map(mailboxes.flatMap((m) => m.labels.map((l) => [l.id, l] as const))), [mailboxes]);
@@ -135,7 +136,9 @@ export function ThreadList({
   const ids = [...selected];
   const bulk = (action: Action, opts: ActionOpts = {}, label?: string) => {
     // Deleting a whole view forever asks first, like Empty Trash.
+    // Deleting the ticked conversations forever asks too: it can't be undone.
     if (allMatching && action === 'delete') setConfirmEmpty(true);
+    else if (action === 'delete') setConfirmDelete(true);
     else onBulk(action, opts, label);
   };
   const toggle = (id: number) => {
@@ -576,6 +579,20 @@ export function ThreadList({
         confirmLabel="Snooze"
         onPick={(at) => bulk('snooze', { until: at }, 'Snoozed')}
       />
+      <ConfirmDialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        icon={<Trash2 />}
+        danger
+        title={`Delete ${ids.length === 1 ? 'this conversation' : `${ids.length} conversations`} forever?`}
+        confirmLabel="Delete forever"
+        onConfirm={() => {
+          setConfirmDelete(false);
+          onBulk('delete', {}, 'Deleted forever');
+        }}
+      >
+        This can't be undone.
+      </ConfirmDialog>
       <ConfirmDialog
         open={confirmEmpty}
         onClose={() => setConfirmEmpty(false)}
