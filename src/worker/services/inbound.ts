@@ -112,6 +112,7 @@ export function readParsed(s: ScanResult, envelopeFrom: string): ParsedMessage {
 
 interface ThreadMatch {
   id: number;
+  folder: string;
   participants: string;
 }
 
@@ -127,7 +128,7 @@ export async function findThread(db: D1Database, mailboxId: number, p: ParsedMes
       ...ids,
     );
     if (hit) {
-      const t = await first<ThreadMatch>(db, 'SELECT id, participants FROM threads WHERE id = ? AND intercom = ?', hit.thread_id, ic);
+      const t = await first<ThreadMatch>(db, 'SELECT id, folder, participants FROM threads WHERE id = ? AND intercom = ?', hit.thread_id, ic);
       if (t) return t;
     }
   }
@@ -136,7 +137,7 @@ export async function findThread(db: D1Database, mailboxId: number, p: ParsedMes
   if (norm.length < 3) return null;
   const candidates = await all<ThreadMatch>(
     db,
-    'SELECT id, participants FROM threads WHERE mailbox_id = ? AND subject_norm = ? AND last_message_at > ? AND intercom = ? ORDER BY last_message_at DESC LIMIT 5',
+    'SELECT id, folder, participants FROM threads WHERE mailbox_id = ? AND subject_norm = ? AND last_message_at > ? AND intercom = ? ORDER BY last_message_at DESC LIMIT 5',
     mailboxId,
     norm,
     Date.now() - 30 * DAY,
@@ -209,7 +210,7 @@ export interface IngestOptions {
   recipient: Recipient;
   message?: ForwardableEmailMessage; // absent for imports
   ctx?: ExecutionContext;
-  folderOverride?: 'inbox' | 'archive';
+  folderOverride?: 'inbox' | 'archive' | 'trash' | 'spam';
   markRead?: boolean;
   existingRaw?: { key: string; store: 'd1' | 'r2' }; // retry of a message whose raw is already kept
   intercom?: boolean; // internal delivery from this server (services/send.ts): Intercom view, no filters
@@ -292,6 +293,11 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   const folder = o.intercom ? 'inbox' : spamReason ? 'spam' : (actions.folder ?? o.folderOverride ?? 'inbox');
   const isRead = actions.markRead || o.markRead ? 1 : 0;
   const thread = await findThread(env.DB, mailboxId, p, o.intercom);
+  // Don't let an imported sibling message (e.g. Sent-only copy routed to archive) hide an inbox thread.
+  const nextFolder =
+    thread && o.folderOverride && !actions.folder && !spamReason && thread.folder === 'inbox' && folder === 'archive'
+      ? 'inbox'
+      : folder;
   const threadId = thread?.id ?? newId();
   const messageId = newId();
   const snippet = makeSnippet(p.text);
@@ -317,7 +323,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
              unread_count = unread_count + ?, has_attachments = MAX(has_attachments, ?), starred = MAX(starred, ?),
              last_message_at = MAX(last_message_at, ?), last_inbound_at = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?`,
         )
-        .bind(folder, snippet, JSON.stringify(participants), isRead ? 0 : 1, hasAttachments ? 1 : 0, actions.star ? 1 : 0, sortTime, now, now, threadId),
+        .bind(nextFolder, snippet, JSON.stringify(participants), isRead ? 0 : 1, hasAttachments ? 1 : 0, actions.star ? 1 : 0, sortTime, now, now, threadId),
     );
   } else {
     stmts.push(

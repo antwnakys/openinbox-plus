@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import {
@@ -62,7 +62,7 @@ import type { Attachment, Mailbox, Message, ThreadDetail } from '../../lib/types
 import { folderTree, labelChip, labelDot } from './labels';
 import { Button, IconButton } from '../../components/ui/button';
 import { Avatar, Badge, PageSpinner } from '../../components/ui/misc';
-import { ConfirmDialog, Menu, MenuItem, MenuLabel, MenuSeparator, useToast } from '../../components/ui/overlay';
+import { ConfirmDialog, Menu, MenuItem, MenuLabel, MenuSeparator, useAnnounce, useToast } from '../../components/ui/overlay';
 import { Textarea } from '../../components/ui/form';
 import { Tooltip } from '../../components/ui/tooltip';
 import { MailFrame } from './MailFrame';
@@ -92,6 +92,12 @@ export interface ThreadNav {
   next?: () => void;
 }
 
+// Keyboard moves between messages, and Enter / o expands or collapses the focused one.
+export interface MessageRequest {
+  kind: 'next' | 'prev' | 'first' | 'last' | 'toggle';
+  nonce: number;
+}
+
 const sep = <span className="mx-1.5 h-[18px] w-px shrink-0 bg-border" />;
 const mobileIcon = 'h-11 w-11 [&>svg]:h-[19px] [&>svg]:w-[19px]';
 
@@ -115,6 +121,7 @@ export function ThreadView({
   onSend,
   onOpenDraft,
   replyRequest,
+  messageRequest,
   nav,
   phone,
   backLabel,
@@ -125,6 +132,7 @@ export function ThreadView({
   onSend: (r: SendRequest) => void;
   onOpenDraft: (s: ComposeState) => void;
   replyRequest: { kind: ReplyKind; nonce: number } | null;
+  messageRequest: MessageRequest | null;
   nav?: ThreadNav;
   // Phone layout (lib/phone.ts): replies open full screen, and the back button names the list.
   phone?: boolean;
@@ -134,6 +142,10 @@ export function ThreadView({
   const act = useThreadActions();
   const undoMove = useUndoMove();
   const toast = useToast();
+  const announce = useAnnounce();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const refocus = useRef<number | null>(null);
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [compose, setCompose] = useState<ComposeState | null>(null);
@@ -198,6 +210,46 @@ export function ThreadView({
     if (last && data.canSend) startReply(last, replyRequest.kind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyRequest?.nonce]);
+
+  // Reading starts at the subject: focus moves there when the conversation opens.
+  const loaded = data?.thread.id;
+  useEffect(() => {
+    if (loaded) heading.current?.focus();
+  }, [loaded]);
+
+  const messageAt = (i: number) => list.current?.querySelector<HTMLElement>(`[data-message-index="${i}"]`);
+  const toggle = (id: number, index: number) => {
+    // Expanding or collapsing swaps the element, so keyboard focus is put back on the message.
+    if (messageAt(index)?.contains(document.activeElement)) refocus.current = index;
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  };
+  useEffect(() => {
+    if (refocus.current === null) return;
+    list.current?.querySelector<HTMLElement>(`[data-message-index="${refocus.current}"]`)?.focus();
+    refocus.current = null;
+  }, [expanded]);
+
+  // ↑ ↓ j k Home End and Enter / o come from the page.
+  useEffect(() => {
+    if (!messageRequest || !data) return;
+    const msgs = data.messages.filter((m) => m.status !== 'draft');
+    const at = msgs.findIndex((_, i) => messageAt(i)?.contains(document.activeElement));
+    const { kind } = messageRequest;
+    if (kind === 'toggle') {
+      if (at >= 0) toggle(msgs[at].id, at);
+      return;
+    }
+    const next = kind === 'first' ? 0 : kind === 'last' ? msgs.length - 1 : kind === 'next' ? at + 1 : at - 1;
+    if (kind === 'prev' && at <= 0) heading.current?.focus();
+    else if (next < msgs.length) messageAt(next)?.focus();
+    else announce('No more messages');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messageRequest?.nonce]);
 
   if (isLoading) return <PageSpinner />;
   if (error || !data) return <div className="p-8 text-center text-sm text-muted">{error ? errorText(error) : 'Conversation not found.'}</div>;
@@ -423,7 +475,7 @@ export function ThreadView({
         <div className={cn('mx-auto flex max-w-[860px] flex-col gap-3 pt-[18px] pb-10 md:px-9 md:pt-7', phone ? 'px-0 pb-6' : 'px-3.5')}>
           <div className={cn('pb-2 md:px-0.5', phone ? 'px-4' : 'px-1')}>
             <div className="flex items-start gap-2">
-              <h1 className={cn('min-w-0 flex-1 leading-[1.3] font-semibold tracking-[-0.02em] break-words text-pretty md:text-[22px]', phone ? 'text-[23px] font-bold' : 'text-xl')}>{t.subject || '(no subject)'}</h1>
+              <h1 ref={heading} tabIndex={-1} className={cn('min-w-0 flex-1 outline-none leading-[1.3] font-semibold tracking-[-0.02em] break-words text-pretty md:text-[22px]', phone ? 'text-[23px] font-bold' : 'text-xl')}>{t.subject || '(no subject)'}</h1>
               {phone && (
                 <button type="button" aria-label={t.starred ? 'Unstar' : 'Star'} onClick={() => run(t.starred ? 'unstar' : 'star', {}, undefined, false)} className="-mt-1 -mr-1.5 grid h-11 w-11 shrink-0 place-items-center rounded-full active:bg-surface-2">
                   <Star className={cn('h-[22px] w-[22px]', t.starred ? 'fill-[oklch(0.78_0.16_78)] text-[oklch(0.78_0.16_78)]' : 'text-faint')} />
@@ -483,21 +535,16 @@ export function ThreadView({
             <ThreadReminders threadId={t.id} phone={phone} />
           </div>
           {messages.length > 0 && (
-            <div className={cn('bg-surface', phone ? 'border-y border-border' : 'rounded-xl border border-border shadow-card')}>
-              {messages.map((m) => (
+            <div ref={list} className={cn('bg-surface', phone ? 'border-y border-border' : 'rounded-xl border border-border shadow-card')}>
+              {messages.map((m, i) => (
                 <MessageItem
                   key={m.id}
                   message={m}
+                  index={i}
+                  total={messages.length}
                   own={own}
                   expanded={expanded.has(m.id)}
-                  onToggle={() =>
-                    setExpanded((s) => {
-                      const n = new Set(s);
-                      if (n.has(m.id)) n.delete(m.id);
-                      else n.add(m.id);
-                      return n;
-                    })
-                  }
+                  onToggle={() => toggle(m.id, i)}
                   canSend={data.canSend}
                   mailboxId={t.mailboxId}
                   mailbox={mailbox}
@@ -557,7 +604,7 @@ export function ThreadView({
                       ['forward', 'Forward', <Forward />, 'F'],
                     ] as [ReplyKind, string, ReactNode, string][]
                   ).map(([kind, label, icon, key]) => (
-                    <Button key={kind} icon={icon} onClick={() => startReply(last, kind)} className="px-3 [&>svg]:h-[15px] [&>svg]:w-[15px] [&>svg]:text-muted">
+                    <Button key={kind} icon={icon} onClick={() => startReply(last, kind)} aria-keyshortcuts={key.toLowerCase()} className="px-3 [&>svg]:h-[15px] [&>svg]:w-[15px] [&>svg]:text-muted">
                       {label}
                       <span aria-hidden className="font-mono text-[11px] font-medium text-faint">
                         {key}
@@ -824,6 +871,8 @@ function AttachmentChip({ a }: { a: Attachment }) {
 
 function MessageItem({
   message: m,
+  index,
+  total,
   own,
   expanded,
   onToggle,
@@ -836,6 +885,8 @@ function MessageItem({
   phone,
 }: {
   message: Message;
+  index: number;
+  total: number;
   own: Set<string>;
   expanded: boolean;
   onToggle: () => void;
@@ -871,10 +922,19 @@ function MessageItem({
   const recipients = [...m.to, ...m.cc].map((a) => (own.has(a.address.toLowerCase()) ? 'me' : displayName(a).split(' ')[0])).join(', ');
   const delivered = m.direction === 'out' && m.status === 'delivered';
   const section = 'group/msg border-b border-border last:border-b-0';
+  // What a screen reader says when the keyboard lands on the message.
+  const name = [`Message ${index + 1} of ${total}`, isMe ? 'me' : displayName(m.from), listDate(m.sentAt), !m.isRead && 'unread'].filter(Boolean).join(', ');
 
   if (!expanded) {
     return (
-      <button type="button" onClick={onToggle} className={cn(section, 'flex w-full items-center gap-3 px-4 text-left transition-colors hover:bg-surface-2 md:px-5', phone ? 'h-[60px] active:bg-surface-2' : 'h-[52px] first:rounded-t-xl last:rounded-b-xl')}>
+      <button
+        type="button"
+        data-message-index={index}
+        aria-expanded={false}
+        aria-label={`${name}, ${m.snippet}`}
+        onClick={onToggle}
+        className={cn(section, 'flex w-full items-center gap-3 px-4 text-left transition-colors hover:bg-surface-2 md:px-5', phone ? 'h-[60px] active:bg-surface-2' : 'h-[52px] first:rounded-t-xl last:rounded-b-xl')}
+      >
         <Avatar name={m.from.name} address={m.from.address} logo={m.fromLogo} size={phone ? 36 : 28} />
         <span className={cn('shrink-0 truncate md:w-[130px]', phone ? 'w-[104px] text-[15px]' : 'w-[110px] text-[13px]', !m.isRead ? 'font-semibold' : 'font-medium')}>{isMe ? 'me' : displayName(m.from)}</span>
         <span className={cn('min-w-0 flex-1 truncate text-faint', phone ? 'text-[14px]' : 'text-[13px]')}>{m.snippet}</span>
@@ -934,7 +994,7 @@ function MessageItem({
   const banner = 'flex flex-wrap items-center gap-2.5 border-b py-2.5 pr-3 pl-4 text-[13px] group-first/msg:rounded-t-xl';
 
   return (
-    <article className={section}>
+    <article data-message-index={index} tabIndex={-1} aria-label={name} className={cn(section, 'outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--ring)] first:rounded-t-xl last:rounded-b-xl')}>
       {m.status === 'failed' && (
         <div className={cn(banner, 'border-danger/20 bg-danger-soft text-danger')}>
           <CircleX className="h-[15px] w-[15px]" />

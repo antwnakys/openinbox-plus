@@ -8,7 +8,7 @@
 
 [![Based on OpenInbox](https://img.shields.io/badge/based_on-OpenInbox-6366f1?style=for-the-badge)](https://github.com/sums001/OpenInbox)
 ![Cloudflare Workers](https://img.shields.io/badge/runs_on-Cloudflare_Workers-f38020?style=for-the-badge&logo=cloudflare&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-154_passing-22c55e?style=for-the-badge)
+![Tests](https://img.shields.io/badge/tests-181_passing-22c55e?style=for-the-badge)
 
 [What's new](#what-we-changed) · [Phone layout](#the-phone-layout) · [iPhone app](#the-iphone-app) · [Deploy](#how-changes-go-live) · [Develop](#work-on-the-code) · [Backups](#backups)
 
@@ -229,7 +229,7 @@ You can run either one at any time with **Run workflow**. For the backup, the re
 
 ## Update from the original project
 
-This repo is a copy, not a fork, so a normal `git merge` won't work. Instead, I apply the original project's changes as a patch. Then I keep my own features where the two clash, and run every check. The last update brought in the original project up to commit `d17801d`: Select all conversations in a view (archive, delete, move to a folder and more, in batches), forwarding to Gmail or any address through Cloudflare, and clearer domain setup steps.
+This repo is a copy, not a fork, so a normal `git merge` won't work. Instead, I apply the original project's changes as a patch. Then I keep my own features where the two clash, and run every check. The last update brought in the original project up to commit `bf8137b`: import and export of .mbox files (with Gmail Takeout folders, labels and stars), forwarding rules moved in from Cloudflare, attachment storage turned on with the Cloudflare token's own keys, a start page choice for admins, keyboard navigation that works with screen readers, and fixes for search with more than 100 matches, All inboxes with more than 5 inboxes and the Scheduled view with more than 100 sends. Three of those fixes started here.
 
 > [!WARNING]
 > Never rename a database migration that has already run. The server tracks migrations by file name, so a renamed file would run again.
