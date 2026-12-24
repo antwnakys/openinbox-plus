@@ -48,6 +48,7 @@ export function App() {
   if (user.mfaPending) return <TwoFactorPage />;
   if (user.mustChangePassword) return <ChangePasswordPage forced />;
   const isAdmin = user.role === 'owner' || user.role === 'admin';
+  const startPage = isAdmin && !isPhone() && user.preferences?.startPage !== 'mail' ? '/admin' : '/mail';
   return (
     <Suspense fallback={<PageSpinner />}>
       <Routes>
@@ -56,8 +57,8 @@ export function App() {
           {isAdmin && <Route path="/admin/*" element={<AdminRoutes />} />}
           <Route path="/settings/*" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
-          {/* Admins start in Admin on a computer, but in their mail on a phone. */}
-          <Route path="*" element={<Navigate to={isAdmin && !isPhone() ? '/admin' : '/mail'} replace />} />
+          {/* Admins start where they chose (Admin by default) on a computer, but in their mail on a phone. */}
+          <Route path="*" element={<Navigate to={startPage} replace />} />
         </Route>
       </Routes>
     </Suspense>
