@@ -30,13 +30,18 @@ on GitHub's runner, and checks that users, inboxes and messages are there and th
 prints counts only, never mail content. If it fails, GitHub emails you, which means the backups need a
 look before you ever need one. Run it any time from **Actions → Weekly restore test → Run workflow**.
 To test a file locally: `RESTORE_FILE=openinbox-YYYY-MM-DD.sql.gz node scripts/restore-test.mjs`.
+If the live database has columns or tables that no migration creates, the test still passes but
+shows a warning naming them: a restore keeps them, and a migration should be added if the app needs them.
 
 ## Restore (into a new database)
 1. Download the backup from R2 and unzip it: `gunzip openinbox-YYYY-MM-DD.sql.gz`.
 2. `npx wrangler d1 create openinbox-restore`, put its `database_id` in `wrangler.jsonc`, then
    `npx wrangler d1 migrations apply DB --remote` to create the empty schema.
-3. `npx wrangler d1 execute openinbox-restore --remote --file openinbox-YYYY-MM-DD.sql`
-4. Deploy (push to `main`). The Worker keeps its ENCRYPTION_KEY, so stored credentials keep working.
+3. `node scripts/restore-prepare.mjs openinbox-YYYY-MM-DD.sql`. The live database can have a column
+   or table that no migration creates (added by hand or by another tool), and the import would stop
+   at it. This writes `openinbox-YYYY-MM-DD.ready.sql`, which adds those first, and lists them.
+4. `npx wrangler d1 execute openinbox-restore --remote --file openinbox-YYYY-MM-DD.ready.sql`
+5. Deploy (push to `main`). The Worker keeps its ENCRYPTION_KEY, so stored credentials keep working.
 
 Tested locally: export of a populated database → import into a fresh one gave the same messages,
 threads and users, and search worked (the FTS index refilled from message_bodies).

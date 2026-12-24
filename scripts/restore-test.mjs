@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
+import { prepareRestore, schemaOf } from './restore-prepare.mjs';
 
 const BUCKET = process.env.BACKUP_BUCKET || 'openinbox-mail';
 const STATE = '.wrangler/restore-test';
@@ -53,8 +54,13 @@ console.log(`Backup: ${gzFile} (${readFileSync(gzFile).length} bytes)`);
 try {
   // 2. A fresh, empty database with the current schema, then the backup's data.
   rmSync(STATE, { recursive: true, force: true });
-  writeFileSync(SQL, gunzipSync(readFileSync(gzFile)));
   local(['d1', 'migrations', 'apply', 'DB']);
+  // Columns or tables the live database has but no migration creates would stop the import, so
+  // they are added first (like scripts/restore-prepare.mjs does for a real restore), with a warning.
+  const prepared = prepareRestore(gunzipSync(readFileSync(gzFile)).toString('utf8'), schemaOf(['--local', '--persist-to', STATE]));
+  if (prepared.added.length)
+    console.log(`::warning::The live database has columns or tables that no migration creates: ${prepared.added.join(', ')}. A restore keeps them (scripts/restore-prepare.mjs); add a migration if the app needs them.`);
+  writeFileSync(SQL, prepared.sql);
   try {
     local(['d1', 'execute', 'DB', '--file', SQL]);
   } catch (e) {
