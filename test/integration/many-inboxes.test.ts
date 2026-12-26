@@ -37,5 +37,9 @@ describe('All inboxes with more than 5 inboxes', () => {
     // The unified count matches the list.
     const boxes = (await admin.get('/api/mailboxes')) as { unread: Record<string, number> }[];
     expect(boxes.reduce((n, b) => n + (b.unread.inbox ?? 0), 0)).toBe(9);
+    // "Select all" count works too (from upstream).
+    const count = await admin.request('GET', '/api/threads/count?mailbox=all&view=inbox');
+    expect(count.status).toBe(200);
+    expect(await count.json()).toEqual({ count: 9, capped: false });
   });
 });
