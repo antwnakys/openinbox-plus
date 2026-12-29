@@ -416,8 +416,8 @@ export async function deliver(env: Env, settings: AppSettings, id: number): Prom
     const extraHeaders = Object.fromEntries(parseJson<[string, string][]>(body?.headers, []));
     // With tracking on (Admin > Settings), mail a person sent goes out with the tracking pixel and
     // redirected links; the stored body keeps the original. System mail (auto-replies, unsubscribe
-    // requests) has no sender and isn't tracked.
-    const tracked = settings.tracking === 'on' && before.sent_by !== null ? await trackedHtml(db, settings, id, { text: body?.text ?? '', html: body?.html ?? null }, now) : null;
+    // requests) has no sender and isn't tracked. Neither is Intercom: it never leaves this server.
+    const tracked = settings.tracking === 'on' && before.sent_by !== null && !before.intercom ? await trackedHtml(db, settings, id, { text: body?.text ?? '', html: body?.html ?? null }, now) : null;
     const html = tracked ?? (body?.html || null);
     const attachments = await loadAttachments(env, settings, id);
     const refs = (before.refs ?? '').split(' ').filter(Boolean);

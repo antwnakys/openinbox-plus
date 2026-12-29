@@ -117,4 +117,15 @@ describe('intercom (internal mail between users of this server)', () => {
     await admin.patch(`/api/admin/users/${bobId}`, { nickname: '' });
     expect((await admin.get('/api/admin/users')).find((u: { id: number }) => u.id === bobId).nickname).toBeNull();
   });
+
+  // OpenInbox Plus: open and click tracking (from upstream) is for mail that leaves the server.
+  it('never tracks Intercom, even with tracking on', async () => {
+    await admin.patch('/api/admin/settings', { tracking: 'on' });
+    await sendIntercom(admin, adminBox.id, 'admin@example.com', 'bob@example.com', 'Tracked?', { html: '<p>See <a href="https://example.org/doc">the doc</a></p>' });
+    const [t] = (await bob.get('/api/threads?mailbox=all&view=intercom')).threads as Thread[];
+    const { messages } = await bob.get(`/api/threads/${t.id}`);
+    const body = await bob.get(`/api/messages/${messages[0].id}/body`);
+    expect(JSON.stringify(body)).not.toContain('/api/t/');
+    expect(JSON.stringify(body)).toContain('https://example.org/doc');
+  });
 });
