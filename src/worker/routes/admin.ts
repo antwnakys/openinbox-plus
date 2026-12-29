@@ -1,6 +1,8 @@
 // Admin API: dashboard data, users, mailboxes, domains, providers, Cloudflare token, storage,
-// settings, logs and maintenance. Mounted behind requireAdmin.
-import { Hono } from 'hono';
+// settings, logs and maintenance. Mounted twice (app.ts): at /api/admin behind requireAdmin for the
+// web app, and at /api/v1/admin behind requireKeyAdmin for a phone with admin access. Routes that
+// set, replace or reveal the server's credentials are marked webOnly: the phone gets 403.
+import { Hono, type Context } from 'hono';
 import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
 import {
@@ -24,10 +26,13 @@ import {
   setupTokenSchema,
   updateMailboxSchema,
   updateUserSchema,
+  notifyWebhookSchema,
+  type NotifyWebhookInput,
 } from '../../shared/schemas';
 import { all, first, run } from '../db/db';
-import { loadSettings, saveSettings, type AppSettings } from '../db/settings';
+import { loadSettings, rawSetting, saveSettings, setRawSetting, type AppSettings } from '../db/settings';
 import { clientIp, currentUser } from '../auth/middleware';
+import { assertWebApp, webOnly } from '../auth/api-key';
 import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
 import { decrypt, encrypt, encryptJson } from '../lib/crypto';
 import { newId } from '../lib/ids';
@@ -75,14 +80,18 @@ import {
   setupSendingDomain,
   testProvider,
   updateProvider,
+  upgradeWebhooks,
 } from '../services/providers';
 import { listSuppressions, removeSuppression } from '../services/webhooks';
 import { retryMessage } from '../services/send';
 import { enforceDmarc, fetchLogo, getSenderLogo, removeSenderLogo, setSenderLogo } from '../services/bimi';
 import { noteRecentSenders } from '../services/sender-logos';
+import { avatarFor, HOOK_COLUMNS, imageHash, recordResult, rowToHook, sendHook, type HookRow } from '../services/notify-webhooks';
 import { deleteBlobs } from '../services/threads';
 import { forwardDestinations, forwardRules, moveForwardRule, setForwardRuleEnabled } from '../services/forwarding';
 import { Cloudflare, cfFromEnv, cfToken, DEFAULT_CF_API } from '../cloudflare/client';
+import { updateRelays } from '../services/relay';
+import { addNewZones, rememberRemoved, skippedZones, tokenAccounts } from '../services/auto-domains';
 import { checkPermissions, listZones, verifyToken, zoneAccess } from '../cloudflare/token';
 import { createDestination, deleteDestination, disableRule, listDestinations, listRules } from '../cloudflare/email-routing';
 import { R2S3Store, r2KeysFromToken, type R2Config } from '../storage/r2';
@@ -209,7 +218,7 @@ admin.put('/mailboxes/:id/members', async (c) => {
 // Domains ------------------------------------------------------------------------------------------
 
 admin.get('/domains', async (c) => {
-  const rows = await all<{ id: number; name: string; zone_id: string; status: string; catch_all_mailbox_id: number | null; provider_id: number | null; setup_state: string; health: string; health_checked_at: number | null; app_hostname: string | null; created_at: number }>(
+  const rows = await all<{ id: number; name: string; zone_id: string; status: string; catch_all_mailbox_id: number | null; provider_id: number | null; setup_state: string; health: string; health_checked_at: number | null; app_hostname: string | null; account_id: string | null; created_at: number }>(
     c.env.DB,
     'SELECT * FROM domains ORDER BY name',
   );
@@ -224,6 +233,7 @@ admin.get('/domains', async (c) => {
       catchAllMailboxId: d.catch_all_mailbox_id,
       providerId: d.provider_id,
       appHostname: d.app_hostname,
+      relayed: !!d.account_id,
       logoUpdatedAt: logos.get(d.id) ?? null,
       addresses: counts.find((x) => x.domain_id === d.id)?.n ?? 0,
       health: d.health_checked_at ? parseJson(d.health, null) : null,
@@ -234,18 +244,30 @@ admin.get('/domains', async (c) => {
   );
 });
 
+// Every zone the token can see, in any account: one in another account than the Worker's gets its
+// mail through a relay Worker there (services/relay.ts).
 admin.get('/zones', async (c) => {
   const settings = await settingsOf(c);
   const cf = await requireCf(c.env, settings);
-  const zones = await listZones(cf, settings.cfAccountId);
+  const zones = await listZones(cf);
   const taken = new Set((await all<{ name: string }>(c.env.DB, 'SELECT name FROM domains')).map((d) => d.name));
   const access = await zoneAccess(cf, zones.filter((z) => !taken.has(z.name)).map((z) => z.id));
-  return c.json(zones.map((z) => ({ id: z.id, name: z.name, status: z.status, connected: taken.has(z.name), usable: access.get(z.id) ?? null })));
+  const relayed = (z: (typeof zones)[number]) => !!(settings.cfAccountId && z.account?.id && z.account.id !== settings.cfAccountId);
+  return c.json(
+    zones.map((z) => ({
+      id: z.id,
+      name: z.name,
+      status: z.status,
+      connected: taken.has(z.name),
+      usable: access.get(z.id) ?? null,
+      account: relayed(z) ? z.account.name : null,
+    })),
+  );
 });
 
 admin.get('/zones/:zoneId', async (c) => {
   const settings = await settingsOf(c);
-  return c.json(await inspectZone(await requireCf(c.env, settings), c.req.param('zoneId'), settings.cfWorkerName));
+  return c.json(await inspectZone(await requireCf(c.env, settings), c.req.param('zoneId'), settings));
 });
 
 admin.post('/domains', async (c) => {
@@ -254,20 +276,32 @@ admin.post('/domains', async (c) => {
   requireWorker(settings);
   const input = await body(c, addDomainSchema);
   const zone = await cf.get<{ id: string; name: string }>(`/zones/${input.zoneId}`);
-  const inspection = await inspectZone(cf, input.zoneId, settings.cfWorkerName);
+  const inspection = await inspectZone(cf, input.zoneId, settings);
   if (inspection.mxState === 'other' && !input.replaceMx) {
     throw new HttpError(409, 'mx_conflict', `${zone.name} already receives mail elsewhere. Confirm that OpenInbox should take over its mail.`, { mx: inspection.mx });
   }
-  const d = await createDomain(c.env.DB, zone, input.replaceMx);
+  const d = await createDomain(c.env.DB, zone, input.replaceMx, inspection.relayed ? inspection.account!.id : null);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'domain.added', target: zone.name, ip: clientIp(c) });
   return c.json({ id: d.id });
+});
+
+// Adds the zones the token can reach that are not here yet, a few per call (see auto-domains.ts).
+admin.post('/domains/auto', async (c) => {
+  const settings = await settingsOf(c);
+  requireWorker(settings);
+  return c.json(await addNewZones(c.env, settings));
+});
+
+admin.get('/domains/auto', async (c) => {
+  const taken = new Set((await all<{ name: string }>(c.env.DB, 'SELECT name FROM domains')).map((d) => d.name.toLowerCase()));
+  return c.json({ skipped: (await skippedZones(c.env.DB)).filter((s) => !taken.has(s.name.toLowerCase())) });
 });
 
 admin.post('/domains/:id/setup', async (c) => {
   const settings = await settingsOf(c);
   const step = (c.req.query('step') as StepId | undefined) || undefined;
   if (c.req.query('reset') === '1') await resetDomainSteps(c.env.DB, intParam(c, 'id'), c.req.query('replaceMx') === '1' ? true : undefined);
-  const r = await runDomainStep(c.env, settings, intParam(c, 'id'), step);
+  const r = await runDomainStep(c.env, settings, intParam(c, 'id'), step, { appBase: appBase(c, settings) });
   return c.json({ status: r.domain.status, steps: r.steps, done: r.done });
 });
 
@@ -280,8 +314,9 @@ admin.post('/domains/:id/repair', async (c) => {
   const settings = await settingsOf(c);
   const id = intParam(c, 'id');
   await resetDomainSteps(c.env.DB, id);
-  let r = await runDomainStep(c.env, settings, id);
-  for (let i = 0; i < 4 && !r.done && !r.steps.some((s) => s.status === 'error'); i++) r = await runDomainStep(c.env, settings, id);
+  const opts = { appBase: appBase(c, settings) };
+  let r = await runDomainStep(c.env, settings, id, undefined, opts);
+  for (let i = 0; i < 5 && !r.done && !r.steps.some((s) => s.status === 'error'); i++) r = await runDomainStep(c.env, settings, id, undefined, opts);
   const providers = await all<{ provider_id: number }>(c.env.DB, 'SELECT provider_id FROM provider_domains WHERE domain_id = ?', id);
   for (const p of providers) await setupSendingDomain(c.env, settings, p.provider_id, id).catch(() => undefined);
   const health = await checkDomainHealth(c.env, settings, id).catch(() => null);
@@ -365,6 +400,7 @@ admin.post('/domains/:id/disable-rule', async (c) => {
 admin.delete('/domains/:id', async (c) => {
   const d = await getDomain(c.env.DB, intParam(c, 'id'));
   await deleteDomain(c.env, await settingsOf(c), d.id);
+  await rememberRemoved(c.env.DB, { zoneId: d.zone_id, name: d.name });
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'domain.removed', target: d.name, ip: clientIp(c) });
   return c.json({ ok: true });
 });
@@ -376,6 +412,8 @@ admin.get('/providers', async (c) => c.json(await listProviders(c.env)));
 admin.post('/providers', async (c) => {
   const settings = await settingsOf(c);
   const input = await body(c, providerSchema);
+  // Cloudflare sends with the Worker's own binding: no key to hand over.
+  if (input.type !== 'cloudflare') assertWebApp(c);
   const r = await connectProvider(c.env, settings, input);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'provider.connected', target: input.type, ip: clientIp(c) });
   // Set up sending for every domain right away; failures show per domain and can be retried.
@@ -394,18 +432,25 @@ admin.post('/providers', async (c) => {
 });
 
 admin.patch('/providers/:id', async (c) => {
-  await updateProvider(c.env, intParam(c, 'id'), await body(c, providerPatchSchema));
+  const input = await body(c, providerPatchSchema);
+  // Its name, limits and order may change anywhere; its keys only on the web.
+  if (input.config && Object.keys(input.config).length) assertWebApp(c);
+  const id = intParam(c, 'id');
+  await updateProvider(c.env, id, input);
+  // The webhook's events follow the switch: registered again now, or by the cron if this fails.
+  if (input.sentByOthers !== undefined) await upgradeWebhooks(c.env, await settingsOf(c), id).catch(() => undefined);
   return c.json({ ok: true });
 });
 
 admin.post('/providers/:id/test', async (c) => c.json(await testProvider(c.env, intParam(c, 'id'))));
 
-admin.post('/providers/:id/webhook', async (c) => {
+// Replaces the webhook's signing secret.
+admin.post('/providers/:id/webhook', webOnly, async (c) => {
   const ok = await registerWebhook(c.env, await settingsOf(c), intParam(c, 'id'));
   return c.json({ ok });
 });
 
-admin.post('/providers/:id/webhook-secret', async (c) => {
+admin.post('/providers/:id/webhook-secret', webOnly, async (c) => {
   const { secret } = (await c.req.json()) as { secret?: string };
   if (!secret || secret.length < 10) throw badRequest('Paste the signing secret from the provider dashboard.');
   await run(c.env.DB, "UPDATE providers SET webhook_secret = ?, webhook_id = COALESCE(webhook_id, 'manual') WHERE id = ?", await encrypt(c.env, secret.trim()), intParam(c, 'id'));
@@ -435,6 +480,7 @@ admin.get('/cloudflare', async (c) => {
   const token = await verifyToken(cf);
   const zone = await first<{ zone_id: string }>(c.env.DB, 'SELECT zone_id FROM domains LIMIT 1');
   const permissions = token.valid && settings.cfAccountId ? await checkPermissions(cf, settings.cfAccountId, zone?.zone_id ?? null) : [];
+  const accounts = token.valid ? await tokenAccounts(cf, settings, c.env.DB).catch(() => []) : [];
   return c.json({
     connected: token.valid,
     message: token.message,
@@ -442,10 +488,11 @@ admin.get('/cloudflare', async (c) => {
     account: { id: settings.cfAccountId, name: settings.cfAccountName },
     worker: { name: settings.cfWorkerName, subdomain: settings.cfWorkersSubdomain, d1Id: settings.cfD1Id },
     permissions,
+    accounts,
   });
 });
 
-admin.post('/cloudflare/token', async (c) => {
+admin.post('/cloudflare/token', webOnly, async (c) => {
   const { token } = await body(c, setupTokenSchema);
   if (c.env.CF_API_TOKEN) throw conflict('The token is set as the CF_API_TOKEN secret. Change it in the Worker settings instead.');
   const cf = new Cloudflare(token, c.env.CF_API_BASE || DEFAULT_CF_API);
@@ -539,7 +586,7 @@ admin.post('/storage/bucket', async (c) => {
 
 // Turns attachments on with S3 keys derived from OpenInbox's own Cloudflare token, creating the
 // bucket if needed: no keys to create or paste.
-admin.post('/storage/r2/token', async (c) => {
+admin.post('/storage/r2/token', webOnly, async (c) => {
   const settings = await settingsOf(c);
   if (!settings.cfAccountId) throw conflict('OpenInbox does not know your Cloudflare account yet.');
   const cf = await requireCf(c.env, settings);
@@ -557,7 +604,7 @@ admin.post('/storage/r2/token', async (c) => {
   return c.json({ ok: true });
 });
 
-admin.post('/storage/r2', async (c) => {
+admin.post('/storage/r2', webOnly, async (c) => {
   const settings = await settingsOf(c);
   if (!settings.cfAccountId) throw conflict('OpenInbox does not know your Cloudflare account yet.');
   const input = await body(c, r2Schema);
@@ -599,6 +646,8 @@ admin.get('/settings', async (c) => {
   const s = await settingsOf(c);
   return c.json({
     instanceName: s.instanceName,
+    logoUrl: s.logoUrl,
+    faviconUrl: s.faviconUrl,
     maxInboundMb: s.maxInboundMb,
     trashRetentionDays: s.trashRetentionDays,
     spamRetentionDays: s.spamRetentionDays,
@@ -606,6 +655,8 @@ admin.get('/settings', async (c) => {
     remoteImages: s.remoteImages,
     senderLogos: s.senderLogos,
     weeklyReport: s.weeklyReport,
+    tracking: s.tracking,
+    autoDomains: s.autoDomains,
     appUrl: s.appUrl,
     version: __APP_VERSION__,
     keyRotation: !!c.env.ENCRYPTION_KEY_PREVIOUS,
@@ -616,14 +667,17 @@ admin.patch('/settings', async (c) => {
   const input = await body(c, settingsSchema);
   const before = await settingsOf(c);
   // Only the fields sent: saving appUrl as undefined would delete it.
-  await saveSettings(c.env.DB, { ...input, ...(input.appUrl !== undefined ? { appUrl: input.appUrl.replace(/\/$/, '') } : {}) });
+  const appUrl = input.appUrl?.replace(/\/$/, '');
+  await saveSettings(c.env.DB, { ...input, ...(appUrl !== undefined ? { appUrl } : {}) });
   if (input.senderLogos === 'on' && before.senderLogos !== 'on') await noteRecentSenders(c.env.DB);
+  // Relays in other Cloudflare accounts pass mail to the app's address.
+  if (appUrl && appUrl !== before.appUrl) await updateRelays(c.env, { ...before, appUrl }, appUrl);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'settings.updated', details: input, ip: clientIp(c) });
   return c.json({ ok: true });
 });
 
 // Re-encrypts every stored secret with the current ENCRYPTION_KEY (key rotation step 2 of 3).
-admin.post('/reencrypt', async (c) => {
+admin.post('/reencrypt', webOnly, async (c) => {
   const db = c.env.DB;
   const env = c.env;
   let count = 0;
@@ -635,6 +689,12 @@ admin.post('/reencrypt', async (c) => {
   const users = await all<{ id: number; totp_secret: string }>(db, 'SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL');
   for (const u of users) {
     await run(db, 'UPDATE users SET totp_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, u.totp_secret)), u.id);
+    count++;
+  }
+  // The Web Push key: losing it would silently stop notifications on every subscribed device.
+  const vapid = await rawSetting(db, 'vapid.private_key');
+  if (vapid) {
+    await setRawSetting(db, 'vapid.private_key', await encrypt(env, await decrypt(env, vapid)));
     count++;
   }
   const s = await loadSettings(db, true);
@@ -705,6 +765,110 @@ admin.get('/failures', async (c) => {
 });
 
 admin.post('/failures/:id/retry', async (c) => c.json(await retryMessage(c.env, null, intParam(c, 'id'))));
+
+// Notification webhooks (Mail flow → Webhooks) ----------------------------------------------------
+
+const MAX_HOOKS = 50;
+
+admin.get('/notify-webhooks', async (c) => {
+  const settings = await settingsOf(c);
+  const rows = await all<HookRow & { name: string; enabled: number; avatar_image: string | null; last_status: string | null; last_error: string | null; last_at: number | null }>(
+    c.env.DB,
+    `SELECT ${HOOK_COLUMNS}, name, enabled, avatar_image, last_status, last_error, last_at FROM notify_webhooks ORDER BY id`,
+  );
+  return c.json(
+    rows.map((r) => {
+      const { avatar, ...hook } = rowToHook(r, settings.appUrl);
+      return { ...hook, name: r.name, enabled: !!r.enabled, avatarUrl: r.avatar_url, avatarImage: r.avatar_image, avatarResolved: avatar ?? null, lastStatus: r.last_status, lastError: r.last_error, lastAt: r.last_at };
+    }),
+  );
+});
+
+// Columns written from the form, in the order of the SQL below.
+async function hookValues(c: Context<AppBindings>, h: NotifyWebhookInput) {
+  const image = h.type === 'discord' ? h.avatarImage : null;
+  return [
+    h.name,
+    h.type,
+    h.url,
+    JSON.stringify(h.addresses),
+    JSON.stringify(h.events),
+    JSON.stringify(h.fields),
+    h.enabled ? 1 : 0,
+    h.type === 'discord' ? h.username : '',
+    h.type === 'discord' && !image ? h.avatarUrl : null,
+    image,
+    image ? await imageHash(image) : null,
+    new URL(c.req.url).origin,
+  ];
+}
+
+admin.post('/notify-webhooks', async (c) => {
+  const h = await body(c, notifyWebhookSchema);
+  const count = await first<{ n: number }>(c.env.DB, 'SELECT COUNT(*) AS n FROM notify_webhooks');
+  if ((count?.n ?? 0) >= MAX_HOOKS) throw badRequest(`You can have at most ${MAX_HOOKS} webhooks.`);
+  const id = newId();
+  await run(
+    c.env.DB,
+    `INSERT INTO notify_webhooks (name, type, url, addresses, events, fields, enabled, username, avatar_url, avatar_image, avatar_hash, public_origin, id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ...(await hookValues(c, h)),
+    id,
+    Date.now(),
+  );
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'webhook.created', target: h.name || h.type, ip: clientIp(c) });
+  return c.json({ id });
+});
+
+admin.put('/notify-webhooks/:id', async (c) => {
+  const id = intParam(c, 'id');
+  const h = await body(c, notifyWebhookSchema);
+  const res = await c.env.DB.prepare(
+    `UPDATE notify_webhooks SET name = ?, type = ?, url = ?, addresses = ?, events = ?, fields = ?, enabled = ?, username = ?, avatar_url = ?, avatar_image = ?, avatar_hash = ?, public_origin = ?
+     WHERE id = ?`,
+  )
+    .bind(...(await hookValues(c, h)), id)
+    .run();
+  if (!res.meta.changes) throw notFound('Webhook not found.');
+  return c.json({ ok: true });
+});
+
+admin.delete('/notify-webhooks/:id', async (c) => {
+  const id = intParam(c, 'id');
+  await run(c.env.DB, 'DELETE FROM notify_webhooks WHERE id = ?', id);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'webhook.deleted', target: String(id), ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+// Sends a sample notification with the given, possibly unsaved, settings. An unsaved pasted image
+// has no public URL yet, so the test then uses the default logo; saving first fixes that.
+admin.post('/notify-webhooks/test', async (c) => {
+  const h = await body(c, notifyWebhookSchema);
+  const id = Number(c.req.query('id')) || 0;
+  const settings = await settingsOf(c);
+  let avatar = h.avatarImage ? undefined : h.avatarUrl ?? undefined;
+  if (h.avatarImage && id) {
+    const hash = await imageHash(h.avatarImage);
+    const saved = await first<{ avatar_hash: string | null }>(c.env.DB, 'SELECT avatar_hash FROM notify_webhooks WHERE id = ?', id);
+    if (saved?.avatar_hash === hash) avatar = avatarFor({ id, avatar_url: null, avatar_hash: hash, public_origin: new URL(c.req.url).origin }, settings.appUrl);
+  }
+  const sample = h.addresses.find((a) => !a.startsWith('@')) ?? (h.addresses[0] ? `hello${h.addresses[0]}` : currentUser(c).email);
+  const error = await sendHook(
+    { id, type: h.type, url: h.url, addresses: h.addresses, events: h.events, fields: h.fields, username: h.username, avatar },
+    {
+      event: h.events[0],
+      mailbox: sample,
+      to: sample,
+      from: { name: 'OpenInbox', address: currentUser(c).email },
+      subject: 'Test notification',
+      snippet: 'If you can read this, the webhook works.',
+      date: Date.now(),
+      link: settings.appUrl ? `${settings.appUrl.replace(/\/+$/, '')}/mail` : null,
+    },
+  );
+  if (id) await recordResult(c.env.DB, id, error);
+  return c.json({ ok: !error, error });
+});
 
 admin.get('/suppressions', async (c) => c.json(await listSuppressions(c.env.DB)));
 admin.delete('/suppressions/:address', async (c) => {

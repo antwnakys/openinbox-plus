@@ -9,6 +9,8 @@ export interface Address {
 export interface Session {
   setupComplete: boolean;
   instanceName: string;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   version: string;
   storageMode: 'text' | 'r2';
   remoteImages: 'block' | 'allow';
@@ -76,6 +78,8 @@ export interface ThreadSummary {
   labels: number[];
   reminder?: { id: number; at: number; note: string }; // only in the Reminders view
   copies?: { id: number; mailboxId: number }[]; // the same email in other inboxes (shown as one row)
+  // Sent view only: the latest sent message's status, and whether a person opened it.
+  sent?: { status: string; opened: boolean };
 }
 
 export interface Attachment {
@@ -117,6 +121,30 @@ export interface Message {
   intercom?: boolean;
   messageId: string | null;
   attachments: Attachment[];
+  tracking: TrackingSummary | null;
+}
+
+// Opens and clicks of a sent message. "opened" and "clicked" count people (directly or through a
+// mail provider's image proxy); machine counts are Apple Mail prefetches and scanners.
+export interface TrackingSummary {
+  opened: number;
+  firstOpenedAt: number | null;
+  lastOpenedAt: number | null;
+  machineOpens: number;
+  clicked: number;
+  firstClickedAt: number | null;
+  machineClicks: number;
+  links: { url: string; clicks: number }[];
+}
+
+export interface TrackingEvent {
+  kind: 'open' | 'click';
+  source: 'human' | 'proxy' | 'apple' | 'scanner';
+  url: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  country: string | null;
+  at: number;
 }
 
 export interface ThreadDetail {
@@ -149,6 +177,8 @@ export interface DomainInfo {
   catchAllMailboxId: number | null;
   providerId: number | null;
   appHostname: string | null;
+  // In another Cloudflare account: mail arrives through the relay Worker there.
+  relayed: boolean;
   logoUpdatedAt: number | null;
   addresses: number;
   health: { items: HealthItem[]; conflicts: { address: string; action: string }[]; checkedAt: number } | null;
@@ -167,6 +197,8 @@ export interface SenderLogo {
 export interface ZoneInspection {
   zoneId: string;
   name: string;
+  account: { id: string; name: string } | null;
+  relayed: boolean;
   mx: { host: string; priority?: number }[];
   mxState: 'none' | 'cloudflare' | 'other';
   routing: { enabled: boolean; status: string } | null;
@@ -188,6 +220,8 @@ export interface ProviderInfo {
   usedToday: number;
   usedMonth: number;
   webhook: boolean;
+  sentByOthers: boolean;
+  othersCapped: boolean;
   config: Record<string, string | number>;
   domains: { domainId: number; name: string; status: 'pending' | 'verified' | 'failed'; records: DnsRecordInfo[]; lastError: string | null; checkedAt: number | null }[];
 }

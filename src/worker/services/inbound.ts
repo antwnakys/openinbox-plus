@@ -17,6 +17,7 @@ import { normalizeSubject, parseIdList, parseMessageId } from '../mail/threading
 import { authSpamReason, parseAuthResults } from '../mail/auth-results';
 import { newId } from '../lib/ids';
 import { log, logError } from '../lib/log';
+import { pushNewMail } from './device-push';
 import { DAY } from '../lib/time';
 import { parseJson } from '../lib/json';
 import { fitBody } from './bodies';
@@ -24,7 +25,10 @@ import { applyFilters, loadFilters, type FilterActions } from './filters';
 import { counterStmt, dailyStatStmt, inboundLogStmt, logInbound } from './stats';
 import { bumpState, type AutoReply } from './mailboxes';
 import { maybeAutoReply } from './autoreply';
+import { nextSeqStmts } from '../db/sequence';
 import { noteSenderStmt, senderDomain } from './sender-logos';
+import { notifyMailboxMembers, wantsSubject } from './webpush';
+import { notifyWebhooks } from './notify-webhooks';
 
 export interface Recipient {
   mailboxId: number;
@@ -391,6 +395,7 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
     db
       .prepare('INSERT INTO message_bodies (message_id, subject, from_text, to_text, text, html, headers) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(messageId, body.subject, body.fromText, body.toText, body.text, body.html, body.headers),
+    ...nextSeqStmts(db, messageId),
   );
   for (const a of attachments) {
     stmts.push(
@@ -455,6 +460,13 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
     threaded: !!thread,
   });
 
+  if (o.message && o.ctx) {
+    const event = spamReason ? 'spam' : 'received';
+    const link = settings.appUrl ? `${settings.appUrl.replace(/\/+$/, '')}/mail/${mailboxId}/${folder}/${threadId}` : null;
+    o.ctx.waitUntil(
+      notifyWebhooks(env, settings.appUrl, [o.rcpt, o.recipient.address], { event, mailbox: o.recipient.address, to: o.rcpt, from: p.from, subject: p.subject, snippet, date: p.date, link }),
+    );
+  }
   if (!spamReason && o.message) await sideEffects(c, o, mailboxId, threadId, p, actions);
   return { status: spamReason ? 'spam' : 'delivered', messageId, threadId };
 }
@@ -490,6 +502,23 @@ async function sideEffects(c: Context, o: IngestOptions, mailboxId: number, thre
         logError('autoreply.failed', e),
       ),
     );
+  }
+
+  // Web Push notification to user devices (phone / desktop)
+  const isInbox = (actions.folder ?? o.folderOverride ?? 'inbox') === 'inbox' && !actions.markRead && !o.markRead;
+  if (isInbox) {
+    // By default no subject or body text: notifications show on lock screens, and the payload
+    // passes through the browser vendor's push service (encrypted, but still). People who turn on
+    // "Show the subject" get the sender as the title and the subject as the text.
+    const sender = p.from.name || p.from.address;
+    const common = { url: `/mail/all/inbox/${threadId}`, threadId, tag: `thread-${threadId}` };
+    const plain = { ...common, title: 'New mail', body: sender ? `From ${sender}` : 'You have a new message.' };
+    const detailed = { ...common, title: sender || 'New mail', body: p.subject?.trim() || '(no subject)' };
+    const push = notifyMailboxMembers(env, mailboxId, (sub) => (wantsSubject(sub) ? detailed : plain)).catch((e) => logError('inbound.push_failed', e));
+    if (o.ctx) o.ctx.waitUntil(push);
+    // And an alert on the phones connected by QR code (services/device-push.ts): only "New mail"
+    // and the address, whatever the subject setting.
+    if (o.ctx) o.ctx.waitUntil(pushNewMail(env, c.settings, mailboxId, threadId).catch((e) => logError('inbound.device_push_failed', e)));
   }
 }
 

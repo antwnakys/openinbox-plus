@@ -28,7 +28,10 @@ export interface FakeState {
   accounts: { id: string; name: string }[];
   subdomain: string;
   scripts: Record<string, { d1: string; secrets?: Record<string, string> }>;
-  zones: { id: string; name: string; status: string }[];
+  // Workers uploaded through the API (OpenInbox's relay), by "<account id>/<name>".
+  uploads: Record<string, { source: string; metadata: { main_module: string; bindings: { type: string; name: string; text?: string }[] } }>;
+  // account: the id of the account the zone is in; the first account when absent.
+  zones: { id: string; name: string; status: string; account?: string }[];
   dns: Record<string, FakeRecord[]>;
   routing: Record<string, { enabled: boolean; status: string }>;
   catchAll: Record<string, FakeRule>;
@@ -41,7 +44,15 @@ export interface FakeState {
   // "<bucket>/<key>".
   s3Keys: string[];
   s3Objects: Record<string, string>;
-  resend: { domains: { id: string; name: string; status: string; records: Record<string, unknown>[] }[]; emails: Record<string, unknown>[]; failNext: number; webhooks: string[] };
+  resend: {
+    domains: { id: string; name: string; status: string; records: Record<string, unknown>[] }[];
+    emails: Record<string, unknown>[];
+    failNext: number;
+    // GET /emails/:id fails with a 500 this many times.
+    failGet: number;
+    webhooks: string[];
+    webhookEvents: Record<string, string[]>;
+  };
   brevo: { domains: Record<string, { id: number; authenticated: boolean }>; emails: Record<string, unknown>[]; credits: number };
   mailjet: { dns: Record<string, { id: number }>; emails: Record<string, unknown>[] };
   cfSending: { entitled: boolean; failNext: number; emails: Record<string, unknown>[] };
@@ -51,7 +62,13 @@ export interface FakeState {
   // Names whose lookup answers SERVFAIL.
   publicTxtFailing: string[];
   logos: Record<string, string>;
+  // Web Push services (FCM, Mozilla, Apple, Windows): every push received, and a status to answer
+  // per endpoint path (default 201), e.g. 410 for a subscription the browser has dropped.
+  push: { received: FakePush[]; status: Record<string, number> };
   requests: { method: string; url: string; body?: unknown }[];
+  // Expo's push service: the alerts it was sent, and tokens it reports as no longer registered.
+  expoPushes: { to: string; title?: string; body?: string; data?: Record<string, unknown> }[];
+  expoUnregistered: string[];
   seq: number;
 }
 
@@ -62,6 +79,7 @@ export function createFakeState(): FakeState {
     accounts: [{ id: 'acc_test', name: 'Test Account' }],
     subdomain: 'tester',
     scripts: { openinbox: { d1: 'db_test' } },
+    uploads: {},
     zones: [
       { id: 'zone_example', name: 'example.com', status: 'active' },
       { id: 'zone_gmail', name: 'workspace.dev', status: 'active' },
@@ -82,7 +100,7 @@ export function createFakeState(): FakeState {
     buckets: [],
     s3Keys: ['tok'],
     s3Objects: {},
-    resend: { domains: [], emails: [], failNext: 0, webhooks: [] },
+    resend: { domains: [], emails: [], failNext: 0, failGet: 0, webhooks: [], webhookEvents: {} },
     brevo: { domains: {}, emails: [], credits: 300 },
     mailjet: { dns: {}, emails: [] },
     cfSending: { entitled: true, failNext: 0, emails: [] },
@@ -90,9 +108,28 @@ export function createFakeState(): FakeState {
     publicTxt: {},
     publicTxtFailing: [],
     logos: {},
+    push: { received: [], status: {} },
     requests: [],
+    expoPushes: [],
+    expoUnregistered: [],
     seq: 1,
   };
+}
+
+export interface FakePush {
+  endpoint: string;
+  headers: Record<string, string>;
+  body: string; // base64url of the encrypted aes128gcm body
+}
+
+// The push services browsers subscribe with. Tests use real hostnames so they keep passing when
+// the Worker only sends to known push services.
+export const PUSH_HOSTS = ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com', 'wns2-par02p.notify.windows.com'];
+
+function base64Url(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -113,6 +150,11 @@ function id(state: FakeState, prefix: string): string {
 }
 
 async function readBody(req: Request): Promise<any> {
+  if ((req.headers.get('content-type') ?? '').startsWith('multipart/form-data')) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of await req.formData()) out[k] = typeof v === 'string' ? v : await v.text();
+    return out;
+  }
   const text = await req.text();
   if (!text) return undefined;
   try {
@@ -134,18 +176,25 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
     const txt = state.publicTxt[name] ?? [];
     return json({ Status: txt.length ? 0 : 3, Answer: txt.map((data) => ({ name, type: 16, TTL: 300, data: `"${data}"` })) });
   }
+  if (PUSH_HOSTS.includes(url.hostname)) {
+    state.requests.push({ method: req.method, url: `push${path}` });
+    const headers = Object.fromEntries([...req.headers].map(([k, v]) => [k.toLowerCase(), v]));
+    state.push.received.push({ endpoint: url.href, headers, body: base64Url(new Uint8Array(await req.arrayBuffer())) });
+    const status = state.push.status[path] ?? 201;
+    return new Response(status >= 400 ? 'push service error' : null, { status });
+  }
   if (url.hostname === 'logos.test') {
     state.requests.push({ method: req.method, url: `logos${path}` });
     return path in state.logos ? new Response(state.logos[path], { headers: { 'Content-Type': 'image/svg+xml' } }) : new Response('Not found', { status: 404 });
   }
   const r2 = /^([a-z0-9_]+)\.r2\.cloudflarestorage\.com$/.exec(url.hostname);
   if (r2) return s3(state, req, r2[1], path);
-  const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github' };
+  const hostMap: Record<string, string> = { 'cf.test': 'cf', 'resend.test': 'resend', 'brevo.test': 'brevo', 'mailjet.test': 'mailjet', 'github.test': 'github', 'expo.test': 'expo' };
   if (hostMap[url.hostname]) {
     service = hostMap[url.hostname];
     path = path.replace(/^\/client\/v4/, '').replace(/^\/v3(?=\/)/, service === 'brevo' ? '' : '/v3');
   } else {
-    const m = /^\/(cf|resend|brevo|mailjet|github)(\/.*)?$/.exec(path);
+    const m = /^\/(cf|resend|brevo|mailjet|github|expo)(\/.*)?$/.exec(path);
     if (!m) return null;
     service = m[1];
     path = m[2] ?? '/';
@@ -156,6 +205,15 @@ export async function handleFake(state: FakeState, req: Request): Promise<Respon
   if (service === 'resend') return resend(state, req, path, body);
   if (service === 'brevo') return brevo(state, req, path, body);
   if (service === 'mailjet') return mailjet(state, req, path, body);
+  if (service === 'expo' && path === '/--/api/v2/push/send') {
+    const sent = (Array.isArray(body) ? body : [body]) as FakeState['expoPushes'];
+    state.expoPushes.push(...sent);
+    return json({
+      data: sent.map((m) =>
+        state.expoUnregistered.includes(m.to) ? { status: 'error', message: 'The recipient device is not registered.', details: { error: 'DeviceNotRegistered' } } : { status: 'ok', id: `ticket-${m.to}` },
+      ),
+    });
+  }
   if (service === 'github') return state.release && /\/releases\/latest$/.test(path) ? json(state.release) : json({ message: 'Not Found' }, 404);
   return null;
 }
@@ -199,6 +257,23 @@ function cloudflare(state: FakeState, req: Request, url: URL, path: string, body
     if (!s) return fail(404, 10007, 'workers.api.error.script_not_found');
     (s.secrets ??= {})[body.name] = body.text;
     return ok({ name: body.name, type: body.type });
+  }
+  if ((r = /^\/accounts\/([^/]+)\/workers\/scripts\/([^/]+)$/.exec(path)) && (m === 'PUT' || m === 'DELETE')) {
+    const key = `${r[1]}/${r[2]}`;
+    if (m === 'DELETE') {
+      if (!state.uploads[key]) return fail(404, 10007, 'workers.api.error.script_not_found');
+      delete state.uploads[key];
+      return ok(null);
+    }
+    const metadata = JSON.parse(body.metadata);
+    if (!body[metadata.main_module]) return fail(400, 10021, 'No such module: main_module');
+    state.uploads[key] = { source: body[metadata.main_module], metadata };
+    return ok({ id: r[2] });
+  }
+  if ((r = /^\/accounts\/([^/]+)\/workers\/scripts\/([^/]+)\/settings$/.exec(path)) && state.uploads[`${r[1]}/${r[2]}`]) {
+    // Like Cloudflare, secrets are listed without their value.
+    const bindings = state.uploads[`${r[1]}/${r[2]}`].metadata.bindings.map((b) => (b.type === 'secret_text' ? { type: b.type, name: b.name } : b));
+    return ok({ bindings });
   }
   if ((r = /^\/accounts\/[^/]+\/workers\/scripts\/([^/]+)\/settings$/.exec(path))) {
     const s = state.scripts[r[1]];
@@ -262,11 +337,12 @@ function cloudflare(state: FakeState, req: Request, url: URL, path: string, body
     return ok({ buckets: state.buckets.map((name) => ({ name })) });
   }
   if (path === '/zones') {
-    return page(state.zones.map((z) => ({ ...z, account: state.accounts[0] })), url);
+    const only = url.searchParams.get('account.id');
+    return page(state.zones.filter((z) => !only || zoneAccount(state, z.id).id === only).map((z) => withAccount(state, z)), url);
   }
   if ((r = /^\/zones\/([^/]+)$/.exec(path))) {
     const z = state.zones.find((x) => x.id === r![1]);
-    return z ? ok({ ...z, account: state.accounts[0] }) : fail(404, 7003, 'Could not route to /zones');
+    return z ? ok(withAccount(state, z)) : fail(404, 7003, 'Could not route to /zones');
   }
   if ((r = /^\/zones\/([^/]+)\/dns_records$/.exec(path))) {
     const recs = (state.dns[r[1]] ??= []);
@@ -311,6 +387,11 @@ function cloudflare(state: FakeState, req: Request, url: URL, path: string, body
   }
   if ((r = /^\/zones\/([^/]+)\/email\/routing\/rules\/catch_all$/.exec(path))) {
     if (m === 'PUT') {
+      // Email Routing hands mail only to a Worker in the zone's own account.
+      const account = zoneAccount(state, r[1]).id;
+      const exists = (w: string) => state.uploads[`${account}/${w}`] || (account === state.accounts[0].id && state.scripts[w]);
+      const missing = (body.actions ?? []).filter((a: { type: string }) => a.type === 'worker').flatMap((a: { value?: string[] }) => a.value ?? []).find((w: string) => !exists(w));
+      if (missing) return fail(400, 2020, `Worker ${missing} does not exist in this account`);
       state.catchAll[r[1]] = { id: 'catch_all', ...body };
       return ok(state.catchAll[r[1]]);
     }
@@ -326,6 +407,16 @@ function cloudflare(state: FakeState, req: Request, url: URL, path: string, body
   if (/^\/zones\/[^/]+\/workers\/routes$/.test(path)) return ok([]);
   if (path === '/graphql') return graphql(body);
   return fail(404, 7000, `No route for ${m} ${path}`);
+}
+
+function zoneAccount(state: FakeState, zoneId: string): { id: string; name: string } {
+  const z = state.zones.find((x) => x.id === zoneId);
+  return state.accounts.find((a) => a.id === z?.account) ?? state.accounts[0];
+}
+
+function withAccount(state: FakeState, z: FakeState['zones'][number]) {
+  const { account: _a, ...rest } = z;
+  return { ...rest, account: zoneAccount(state, z.id) };
 }
 
 function zoneName(state: FakeState, zoneId: string): string {
@@ -350,7 +441,12 @@ function graphql(body: { query: string }): Response {
 }
 
 function resend(state: FakeState, req: Request, path: string, body: any): Response {
-  if (!/^Bearer re_/.test(req.headers.get('authorization') ?? '')) return json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, 401);
+  const auth = req.headers.get('authorization') ?? '';
+  if (!/^Bearer re_/.test(auth)) return json({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }, 401);
+  // A sending-only key: anything but sending is refused.
+  if (auth.startsWith('Bearer re_send_only') && !(path === '/emails' && req.method === 'POST')) {
+    return json({ statusCode: 401, name: 'restricted_api_key', message: 'This API key is restricted to only send emails' }, 401);
+  }
   let r: RegExpExecArray | null;
   if (path === '/domains' && req.method === 'GET') return json({ data: state.resend.domains.map(({ records: _r, ...d }) => d) });
   if (path === '/domains' && req.method === 'POST') {
@@ -393,7 +489,17 @@ function resend(state: FakeState, req: Request, path: string, body: any): Respon
   if (path === '/webhooks' && req.method === 'POST') {
     const id = `wh_${state.seq++}`;
     state.resend.webhooks.push(id);
+    state.resend.webhookEvents[id] = body.events;
     return json({ object: 'webhook', id, signing_secret: 'whsec_dGVzdC1zZWNyZXQtZm9yLXdlYmhvb2tz' });
+  }
+  if ((r = /^\/emails\/([^/]+)$/.exec(path)) && req.method === 'GET') {
+    if (state.resend.failGet > 0) {
+      state.resend.failGet--;
+      return json({ statusCode: 500, name: 'internal_server_error', message: 'Temporary failure' }, 500);
+    }
+    const e = state.resend.emails.find((x) => x.id === r![1]);
+    if (!e) return json({ statusCode: 404, name: 'not_found', message: 'Email not found' }, 404);
+    return json({ object: 'email', cc: [], bcc: [], reply_to: [], text: null, html: null, last_event: 'sent', ...e });
   }
   const hook = path.match(/^\/webhooks\/([^/]+)$/);
   if (hook && req.method === 'DELETE') {

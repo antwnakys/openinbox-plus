@@ -45,3 +45,8 @@ shows a warning naming them: a restore keeps them, and a migration should be add
 
 Tested locally: export of a populated database → import into a fresh one gave the same messages,
 threads and users, and search worked (the FTS index refilled from message_bodies).
+
+## More ways to back up and restore
+[UPSTREAM-BACKUP.md](UPSTREAM-BACKUP.md) is the original project's guide. It covers D1 **Time Travel**
+(point-in-time restore of the last 7 or 30 days, always on and the quickest way back from a mistake),
+manual exports, the R2 bucket and the encryption key.

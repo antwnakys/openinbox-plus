@@ -8,6 +8,7 @@ import { Button, IconButton } from '../../components/ui/button';
 import { Field, Input, Select } from '../../components/ui/form';
 import { Alert, Card, CardHeader, PageHeader, PageSpinner, StatusPill } from '../../components/ui/misc';
 import { ConfirmDialog } from '../../components/ui/overlay';
+import { LogoMark } from '../../components/Logo';
 
 interface InstanceSettings {
   instanceName: string;
@@ -18,7 +19,11 @@ interface InstanceSettings {
   remoteImages: 'block' | 'allow';
   senderLogos: 'off' | 'on';
   weeklyReport: 'off' | 'on';
+  tracking: 'off' | 'on';
+  autoDomains: 'off' | 'on';
   appUrl: string | null;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   version: string;
   keyRotation: boolean;
 }
@@ -61,12 +66,34 @@ function GeneralSettings() {
   return (
     <Card>
       <CardHeader icon={<Settings />} title="General" />
-      <div className="grid gap-x-6 gap-y-[18px] px-5 pt-[18px] pb-5 md:grid-cols-2">
+      <div className="grid gap-x-6 gap-y-4.5 px-5 pt-4.5 pb-5 md:grid-cols-2">
         <Field label="Instance name" hint="Shown in the header and on the sign-in page.">
           <Input value={s.instanceName} onChange={(e) => set('instanceName', e.target.value)} />
         </Field>
         <Field label="App address" hint="Used in webhook URLs and links. Set automatically at setup.">
           <Input value={s.appUrl ?? ''} onChange={(e) => set('appUrl', e.target.value)} placeholder="https://mail.example.com" />
+        </Field>
+        <Field label="Logo URL" hint="A logo (SVG, PNG, JPEG, GIF or WebP) to use instead of the OpenInbox icon. An https:// address or a path on this site.">
+          <div className="flex items-center gap-2.5">
+            <Input value={s.logoUrl ?? ''} onChange={(e) => set('logoUrl', e.target.value)} placeholder="https://example.com/logo.svg" className="flex-1" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-2 p-1" title="Logo preview">
+              <LogoMark size={22} src={s.logoUrl?.trim() || null} />
+            </div>
+          </div>
+        </Field>
+        <Field label="Favicon URL" hint="The icon in browser tabs (ICO, PNG or SVG). An https:// address or a path on this site.">
+          <div className="flex items-center gap-2.5">
+            <Input value={s.faviconUrl ?? ''} onChange={(e) => set('faviconUrl', e.target.value)} placeholder="https://example.com/favicon.svg" className="flex-1" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-2 p-1" title="Favicon preview">
+              <img
+                key={s.faviconUrl?.trim() || 'default'}
+                src={s.faviconUrl?.trim() || '/favicon.svg'}
+                alt=""
+                className="h-5 w-5 object-contain"
+                onError={(e) => (e.currentTarget.style.display = 'none')}
+              />
+            </div>
+          </div>
         </Field>
         <Field label="Largest message accepted" hint="Email Routing allows up to 25 MB. Bigger mail is rejected and the sender is told.">
           <Select value={s.maxInboundMb} onChange={(e) => set('maxInboundMb', Number(e.target.value))}>
@@ -115,6 +142,21 @@ function GeneralSettings() {
             <option value="off">Off</option>
           </Select>
         </Field>
+        <Field label="Open and click tracking" hint="Adds a tracking image and redirects links in all mail your users send, to show opens and clicks under each sent message. It can make spam filters more suspicious, and some laws require the recipient's consent.">
+          <Select value={s.tracking} onChange={(e) => set('tracking', e.target.value as InstanceSettings['tracking'])}>
+            <option value="off">Off</option>
+            <option value="on">Track all sent mail</option>
+          </Select>
+        </Field>
+        <Field
+          label="New domains in Cloudflare"
+          hint="When on, checked every hour in every account the Cloudflare token reaches. A domain whose mail goes to another provider or whose catch-all sends it elsewhere, or that you removed here, is left for you to add."
+        >
+          <Select value={s.autoDomains} onChange={(e) => set('autoDomains', e.target.value as InstanceSettings['autoDomains'])}>
+            <option value="off">Leave them for me to add</option>
+            <option value="on">Set them up automatically</option>
+          </Select>
+        </Field>
       </div>
       <div className="flex justify-end border-t border-border px-5 py-3">
         <Button
@@ -125,8 +167,8 @@ function GeneralSettings() {
             run(
               'save',
               async () => {
-                const { version: _v, keyRotation: _k, appUrl, ...rest } = s;
-                await patch('/admin/settings', { ...rest, ...(appUrl ? { appUrl } : {}) });
+                const { version: _v, keyRotation: _k, appUrl, logoUrl, faviconUrl, ...rest } = s;
+                await patch('/admin/settings', { ...rest, ...(appUrl ? { appUrl } : {}), logoUrl: logoUrl?.trim() || null, faviconUrl: faviconUrl?.trim() || null });
                 await invalidate(['admin', 'settings'], ['session']);
               },
               'Settings saved',
@@ -290,7 +332,7 @@ function Suppressions() {
   return (
     <Card>
       <CardHeader title="Suppressed recipients" description="Addresses that bounced or marked your mail as spam. Sends to them are skipped, protecting your sender reputation." />
-      {q.data?.length === 0 && <div className="px-5 py-[22px] text-center text-[13px] text-muted">None. Delivery webhooks add addresses here automatically.</div>}
+      {q.data?.length === 0 && <div className="px-5 py-5.5 text-center text-[13px] text-muted">None. Delivery webhooks add addresses here automatically.</div>}
       {q.data?.map((s) => (
         <div key={s.address} className={row}>
           <div className="min-w-0 flex-1">

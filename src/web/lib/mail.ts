@@ -27,6 +27,19 @@ export function viewQuery(view: string): string {
   return `view=${view}`;
 }
 
+// What became of a sent message, as one label: problems first, then the furthest step reached.
+// Opened needs open tracking; delivered needs the provider's delivery webhook.
+export function sentStatus(status: string, opened: boolean): { label: string; tone: 'neutral' | 'success' | 'danger' } | null {
+  if (status === 'failed') return { label: 'Not sent', tone: 'danger' };
+  if (status === 'bounced') return { label: 'Bounced', tone: 'danger' };
+  if (status === 'complained') return { label: 'Marked as spam', tone: 'danger' };
+  if (opened) return { label: 'Opened', tone: 'success' };
+  if (status === 'delivered') return { label: 'Delivered', tone: 'success' };
+  if (status === 'sent') return { label: 'Sent', tone: 'neutral' };
+  if (status === 'sending') return { label: 'Sending', tone: 'neutral' };
+  return null;
+}
+
 export function ownAddresses(mailboxes: Mailbox[]): Set<string> {
   return new Set(mailboxes.flatMap((m) => m.addresses.map((a) => a.address.toLowerCase())));
 }
@@ -103,18 +116,25 @@ export function snoozePresets(now = new Date()): { label: string; at: number }[]
 // Copies of the same email in other inboxes go back with the row that showed them.
 export function undoGroups(
   ids: number[],
-  rows: { id: number; folder: string; copies?: { id: number }[] }[],
-): { action: 'inbox' | 'archive' | 'spam' | 'trash'; ids: number[] }[] {
+  rows: { id: number; folder: string; snoozedUntil?: number | null; copies?: { id: number }[] }[],
+  now = Date.now(),
+): { action: 'inbox' | 'archive' | 'spam' | 'trash' | 'snooze'; until?: number; ids: number[] }[] {
   const back: Record<string, 'inbox' | 'archive' | 'spam' | 'trash'> = { inbox: 'inbox', archive: 'archive', spam: 'spam', trash: 'trash' };
-  const folderOf = new Map<number, string>();
+  const from = new Map<number, { folder: string; until: number | null }>();
   for (const r of rows) {
-    if (!folderOf.has(r.id)) folderOf.set(r.id, r.folder);
-    for (const c of r.copies ?? []) if (!folderOf.has(c.id)) folderOf.set(c.id, r.folder);
+    // A snoozed conversation goes back to its snooze, not to the Inbox at once.
+    const where = { folder: r.folder, until: r.snoozedUntil && r.snoozedUntil > now ? r.snoozedUntil : null };
+    if (!from.has(r.id)) from.set(r.id, where);
+    for (const c of r.copies ?? []) if (!from.has(c.id)) from.set(c.id, where);
   }
-  const groups = new Map<'inbox' | 'archive' | 'spam' | 'trash', number[]>();
+  const groups = new Map<string, { action: 'inbox' | 'archive' | 'spam' | 'trash' | 'snooze'; until?: number; ids: number[] }>();
   for (const id of ids) {
-    const action = back[folderOf.get(id) ?? 'inbox'] ?? 'inbox';
-    groups.set(action, [...(groups.get(action) ?? []), id]);
+    const w = from.get(id);
+    const g = w?.until ? { action: 'snooze' as const, until: w.until } : { action: back[w?.folder ?? 'inbox'] ?? 'inbox' };
+    const key = `${g.action}:${g.until ?? ''}`;
+    const group = groups.get(key) ?? { ...g, ids: [] };
+    group.ids.push(id);
+    groups.set(key, group);
   }
-  return [...groups].map(([action, g]) => ({ action, ids: g }));
+  return [...groups.values()];
 }

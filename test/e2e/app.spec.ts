@@ -70,6 +70,9 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   await page.locator('#key').fill(encryptionKey());
   await shot(page, 'setup-admin');
   await page.getByRole('button', { name: 'Create and set up' }).click();
+  // The other domains the token reaches are set up only when asked.
+  await expect(page.getByRole('button', { name: 'Set up my other domains' })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Skip for now' }).click();
   await expect(page.getByText("You're all set")).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Open the dashboard' }).click();
   await expect(page.getByText('Mail traffic')).toBeVisible();
@@ -178,6 +181,10 @@ test('setup, send, receive, reply, search and isolate members', async ({ page, b
   expect(sent.html).toMatch(/<span style="color: rgb\(102, 119, 136\); font-style: italic;?">Founder<\/span>/);
   expect(sent.html.indexOf('Thursday works')).toBeLessThan(sent.html.indexOf('data-oi-signature'));
   expect(sent.html.indexOf('data-oi-signature')).toBeLessThan(sent.html.indexOf('<blockquote'));
+  // The Sent list says what became of it: sent, with no delivery report yet.
+  await page.goto('/mail/all/sent');
+  await expect(page.locator('li').filter({ hasText: 'Q4 planning agenda' }).getByText('Sent', { exact: true })).toBeVisible();
+  await page.getByText('Q4 planning agenda').click();
 
   // 5. The recipient replies (SES replaced our Message-ID; References still carries it).
   await deliver(
