@@ -78,7 +78,7 @@ export function useUndoMove() {
   const qc = useQueryClient();
   const act = useThreadActions();
   return (ids: number[]) => {
-    const rows: { id: number; folder: string; copies?: { id: number }[] }[] = [];
+    const rows: { id: number; folder: string; snoozedUntil?: number | null; copies?: { id: number }[] }[] = [];
     for (const [, data] of qc.getQueriesData<InfiniteData<Page>>({ queryKey: ['threads'] })) for (const p of data?.pages ?? []) rows.push(...p.threads.filter((t) => ids.includes(t.id)));
     for (const id of ids) {
       const d = qc.getQueryData<ThreadDetail>(['thread', id]);
@@ -88,7 +88,7 @@ export function useUndoMove() {
     const all = [...new Set([...ids, ...rows.flatMap((r) => (r.copies ?? []).map((c) => c.id))])];
     const groups = undoGroups(all, rows);
     return async () => {
-      for (const g of groups) await act(g.ids, g.action);
+      for (const g of groups) await act(g.ids, g.action, g.until ? { until: g.until } : {});
     };
   };
 }

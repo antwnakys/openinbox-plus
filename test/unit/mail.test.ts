@@ -427,4 +427,15 @@ describe('undo after archive or delete', () => {
       { action: 'spam', ids: [3] },
     ]);
   });
+
+  it('snoozes a conversation again when it was snoozed, unless the time has passed', () => {
+    const rows = [
+      { id: 1, folder: 'inbox', snoozedUntil: 5000 },
+      { id: 2, folder: 'inbox', snoozedUntil: 500 },
+    ];
+    expect(undoGroups([1, 2], rows, 1000)).toEqual([
+      { action: 'snooze', until: 5000, ids: [1] },
+      { action: 'inbox', ids: [2] },
+    ]);
+  });
 });
