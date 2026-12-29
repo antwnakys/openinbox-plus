@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmClock, Archive, Bell, Bookmark, Folder, FolderInput, CalendarClock, Check, ChevronDown, CircleCheck, Clock, Inbox, LoaderCircle, Mail, MailOpen, Menu as MenuIcon, OctagonAlert, Paperclip, RefreshCw, Search, SearchX, SquarePen, Star, Trash2, X } from 'lucide-react';
 import { WalkieTalkie } from '../../components/WalkieTalkie';
 import { dateTime12 } from '../../lib/format';
-import { ownAddresses, participantLabel, snoozePresets, VIEW_LABELS } from '../../lib/mail';
+import { ownAddresses, participantLabel, sentStatus, snoozePresets, VIEW_LABELS } from '../../lib/mail';
 import { cn, storageGet, storageSet } from '../../lib/utils';
 import type { Mailbox, ThreadSummary } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
 import { Tick } from '../../components/ui/form';
-import { Avatar, Kbd, Skeleton } from '../../components/ui/misc';
+import { Avatar, Badge, Kbd, Skeleton } from '../../components/ui/misc';
 import { ConfirmDialog, Menu, MenuItem, MenuLabel, MenuSeparator } from '../../components/ui/overlay';
 import { folderTree, inboxColor, labelChip } from './labels';
 import { PickTimeDialog } from './PickTimeDialog';
@@ -503,6 +503,7 @@ export function ThreadList({
               const isSelected = allMatching || selected.has(t.id);
               const participants = view === 'sent' || view === 'drafts' ? participantLabel(t.participants, new Set()) : participantLabel(t.participants, own);
               const first = t.participants.find((p) => !own.has(p.address.toLowerCase())) ?? t.participants[0];
+              const sent = view === 'sent' && t.sent ? sentStatus(t.sent.status, t.sent.opened) : null;
               const strong = unread || active;
               const date = dateTime12(view === 'sent' && t.lastSentAt ? t.lastSentAt : view === 'snoozed' && t.snoozedUntil ? t.snoozedUntil : t.reminder ? t.reminder.at : t.lastMessageAt);
               const labelNames = t.labels.flatMap((id) => labelsById.get(id)?.name ?? []);
@@ -585,6 +586,11 @@ export function ThreadList({
                     </div>
                     <div className={cn('truncate text-[13.5px] leading-[19px] md:text-[13px]', unread ? 'font-semibold' : 'font-[450]', strong ? 'text-fg' : 'text-muted')}>{t.subject || '(no subject)'}</div>
                     <div className="flex min-w-0 items-center gap-[5px] text-[13px] leading-[19px]">
+                      {sent && (
+                        <Badge size="sm" tone={sent.tone} className="shrink-0">
+                          {sent.label}
+                        </Badge>
+                      )}
                       {/* In All inboxes, which inbox the conversation belongs to (colour matches the menu). */}
                       {/* The same email in several inboxes shows once, with a tag for each inbox. */}
                       {mailbox === 'all' &&

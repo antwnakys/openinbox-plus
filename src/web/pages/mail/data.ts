@@ -180,7 +180,15 @@ export function useMailSync(mailboxes: Mailbox[] | undefined) {
   const last = useRef<Record<string, number> | null>(null);
   const unreadRef = useRef<number>(0);
   useEffect(() => {
-    unreadRef.current = (mailboxes ?? []).reduce((n, m) => n + inboxUnread(m), 0);
+    const totalUnread = (mailboxes ?? []).reduce((n, m) => n + inboxUnread(m), 0);
+    unreadRef.current = totalUnread;
+    if ('setAppBadge' in navigator) {
+      if (totalUnread > 0) {
+        navigator.setAppBadge(totalUnread).catch(() => undefined);
+      } else {
+        navigator.clearAppBadge().catch(() => undefined);
+      }
+    }
   }, [mailboxes]);
   useEffect(() => {
     let stopped = false;
@@ -197,7 +205,7 @@ export function useMailSync(mailboxes: Mailbox[] | undefined) {
           qc.invalidateQueries({ queryKey: ['thread'] });
           const boxes = qc.getQueryData<Mailbox[]>(['mailboxes']) ?? [];
           const after = boxes.reduce((n, m) => n + inboxUnread(m), 0);
-          if (after > before && document.hidden && storageGet('oi.notify', false) && 'Notification' in window && Notification.permission === 'granted') {
+          if (after > before && document.hidden && storageGet('oi.notify', false) && !storageGet('oi.push', false) && 'Notification' in window && Notification.permission === 'granted') {
             const n = new Notification('New mail', { body: `${after - before} new conversation${after - before === 1 ? '' : 's'} in your inbox`, tag: 'openinbox-new-mail', icon: '/icon-192.png' });
             n.onclick = () => window.focus();
           }

@@ -46,6 +46,7 @@ import { eventStatements, logEvents, logOpened, markFor, sharedMailboxes } from 
 import { sendSystemReply } from '../services/send';
 import { answerInvite, calendarLinkToken, readInvite } from '../services/invites';
 import { inviteReplySchema } from '../../shared/schemas';
+import { trackingEvents } from '../services/tracking';
 import { isValidAddress, normalizeAddress, singleLine } from '../mail/address';
 
 export const mail = new Hono<AppBindings>();
@@ -160,12 +161,13 @@ mail.get('/sender-logos/:domain', async (c) => {
 });
 
 // D1 allows 100 bound parameters per query, so thread ids go to the database in chunks.
-const ACTION_CHUNK = 90;
+export const ACTION_CHUNK = 90;
 
 type ActionInput = { action: ThreadAction | 'move'; labelId?: number; until?: number; userId?: number | null };
 
 // Checks that apply to the whole request, before any conversation changes.
-async function checkThreadAction(c: Context<AppBindings>, input: ActionInput): Promise<{ folder: { mailbox_id: number; kind: string; name: string; user_id: number | null } | null }> {
+// Also used by the Inbox API (routes/api.ts), so keys follow the same rules as the web app.
+export async function checkThreadAction(c: Context<AppBindings>, input: ActionInput): Promise<{ folder: { mailbox_id: number; kind: string; name: string; user_id: number | null } | null }> {
   if ((input.action === 'label' || input.action === 'unlabel' || input.action === 'move') && input.labelId) await visibleLabel(c, input.labelId);
   if (input.action !== 'move') return { folder: null };
   if (!input.labelId) throw badRequest('Missing folder.');
@@ -175,7 +177,7 @@ async function checkThreadAction(c: Context<AppBindings>, input: ActionInput): P
 }
 
 // One action on up to ACTION_CHUNK conversations the person can open. Returns how many changed.
-async function runThreadAction(c: Context<AppBindings>, threads: { id: number; mailboxId: number }[], input: ActionInput, folder: { mailbox_id: number; name: string; user_id: number | null } | null): Promise<number> {
+export async function runThreadAction(c: Context<AppBindings>, threads: { id: number; mailboxId: number }[], input: ActionInput, folder: { mailbox_id: number; name: string; user_id: number | null } | null): Promise<number> {
   if (!threads.length) return 0;
   const user = currentUser(c);
   const settings = await loadSettings(c.env.DB);
@@ -303,6 +305,12 @@ mail.delete('/notes/:id', async (c) => {
 mail.get('/messages/:id/body', async (c) => {
   const m = await assertMessage(c.env.DB, currentUser(c), intParam(c, 'id'));
   return c.json(await messageBody(c.env.DB, m.messageId));
+});
+
+// Opens and clicks of a sent message.
+mail.get('/messages/:id/tracking', async (c) => {
+  const m = await assertMessage(c.env.DB, currentUser(c), intParam(c, 'id'));
+  return c.json(await trackingEvents(c.env.DB, m.messageId));
 });
 
 // The original .eml when it was kept; otherwise rebuilt from the stored parts.
